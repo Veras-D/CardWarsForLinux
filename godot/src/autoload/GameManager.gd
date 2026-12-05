@@ -739,6 +739,15 @@ func is_quest_completed(quest_id: String) -> bool:
 	return int(campaign_graph.get_node(quest_id).get("state", NodeMapGraph.NodeState.LOCKED)) == NodeMapGraph.NodeState.COMPLETED
 
 
+func get_quest_stars(quest_id: String) -> int:
+	if quest_id == "":
+		return 0
+	for g in [campaign_graph, fc_campaign_graph]:
+		if g != null and g.has_node(quest_id):
+			return clampi(int(g.get_node(quest_id).get("stars", 0)), 0, 3)
+	return 0
+
+
 func is_card_forge_unlocked() -> bool:
 	return is_quest_completed(CARD_FORGE_UNLOCK_QUEST)
 

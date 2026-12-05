@@ -25,6 +25,11 @@ const CLIP_ATTACK: StringName = &"Battle_Attack"
 const CLIP_DEFEND: StringName = &"Battle_Defend"
 const CLIP_DAMAGE_BURST: StringName = &"Take 001_16"
 const TEX_STAR_FULL: Texture2D = preload("res://assets/textures/battle/FX_QuestStar_PNG.png")
+const TEX_QUEST_STAR_FULL: Texture2D = preload("res://assets/textures/battle/hud/UI_Star_Full.png")
+const TEX_QUEST_STAR_EMPTY: Texture2D = preload("res://assets/textures/battle/hud/UI_Star_Empty.png")
+const TEX_QUEST_COND_BOX: Texture2D = preload("res://assets/textures/battle/hud/QuestCondition_Box.png")
+const TEX_GOLD_PLAQUE: Texture2D = preload("res://assets/textures/battle/hud/GoldPlaque.png")
+const TEX_EMPTY_CARD_SLOT: Texture2D = preload("res://assets/textures/battle/hud/EmptyCardSlot.png")
 const TEX_ATK_ICON: Texture2D = preload("res://assets/textures/battle/hud/Combat_Icon_ATK.png")
 const TEX_DEF_ICON: Texture2D = preload("res://assets/textures/battle/hud/Combat_Icon_DEF.png")
 const TEX_POPUP_BLUE: Texture2D = preload("res://assets/textures/battle/hud/PopUpSprite_2.png")
@@ -64,7 +69,13 @@ const TEX_BOOK: Texture2D = preload("res://assets/textures/battle/hud/Book.png")
 @onready var fx_damage_p2: Node3D = get_node_or_null("TurnBannerViewportContainer/SubViewport/FxDamageBattle_P2")
 
 @onready var quest_modal: Control = $CurrentQuestModal
-@onready var quest_rows_box: VBoxContainer = $CurrentQuestModal/Frame/VBox/ConditionsScroll/Rows
+@onready var quest_frame: Panel = $CurrentQuestModal/Frame
+@onready var quest_plaque: TextureRect = $CurrentQuestModal/Frame/Plaque
+@onready var quest_cond_lbl: Label = $CurrentQuestModal/Frame/ConditionLabel
+@onready var quest_status_lbl: Label = $CurrentQuestModal/Frame/StatusLabel
+@onready var quest_pass_pill: NinePatchRect = $CurrentQuestModal/Frame/PassFailPill
+@onready var quest_pass_lbl: Label = $CurrentQuestModal/Frame/PassFailPill/PassFailLabel
+@onready var quest_stars_row: HBoxContainer = $CurrentQuestModal/Frame/StarsRow
 @onready var quest_close_btn: Button = $CurrentQuestModal/Frame/CloseBtn
 
 @onready var discard_modal: Control = $DiscardPileModal
@@ -91,6 +102,9 @@ var _turn_seq_id: int = 0
 var _waiting_banner_seq: int = -1
 var _slide_tween: Tween = null
 var _slide_animating: bool = false
+var _quest_tween: Tween = null
+var _quest_closing: bool = false
+var _quest_stars: Array[TextureRect] = []
 
 signal battle_banner_finished
 
@@ -152,8 +166,11 @@ func _ready() -> void:
 	magic_warn_modal.visible = false
 
 	quest_close_btn.pressed.connect(func():
-		_play_ui_sfx(SFX_CANCEL)
-		close_all_modals()
+		_close_current_quest()
+	)
+	quest_modal.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			_close_current_quest()
 	)
 	discard_close_btn.pressed.connect(func():
 		_play_ui_sfx(SFX_CANCEL)
@@ -187,6 +204,7 @@ func _ready() -> void:
 		)
 	)
 	_style_confirm_modals()
+	_style_current_quest_modal()
 	_build_inspection_and_confirm_ui()
 
 
@@ -212,8 +230,18 @@ func _stop_slide_tween() -> void:
 	magic_warn_modal.position = Vector2.ZERO
 
 
+func _stop_quest_tween() -> void:
+	if _quest_tween and _quest_tween.is_valid():
+		_quest_tween.kill()
+	_quest_tween = null
+	_quest_closing = false
+	if quest_frame:
+		quest_frame.scale = Vector2.ONE
+
+
 func close_all_modals() -> void:
 	_stop_slide_tween()
+	_stop_quest_tween()
 	_stop_turn_banners()
 	dimmer.visible = false
 	quest_modal.visible = false
@@ -382,84 +410,138 @@ func play_battle_banner(is_attack: bool) -> void:
 	await battle_banner_finished
 
 
-func open_current_quest(quest_id: String, live_stats: Dictionary) -> void:
-	close_all_modals()
-	dimmer.visible = true
-	quest_modal.visible = true
+func _style_current_quest_modal() -> void:
+	## Matches Unity BattleScene M_10_QuestInfo: QuestCondition_Box, GoldPlaque header, EmptyCardSlot status pill, 3 stars.
+	if quest_frame == null:
+		return
+	var fsize := Vector2(620.0, 324.0)
+	quest_frame.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	quest_frame.pivot_offset = fsize * 0.5
 
-	for c in quest_rows_box.get_children():
-		c.queue_free()
+	var box_np := NinePatchRect.new()
+	box_np.texture = TEX_QUEST_COND_BOX
+	box_np.patch_margin_left = 34
+	box_np.patch_margin_top = 34
+	box_np.patch_margin_right = 34
+	box_np.patch_margin_bottom = 52
+	box_np.size = fsize / 0.75
+	box_np.scale = Vector2(0.75, 0.75)
+	box_np.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box_np.show_behind_parent = true
+	quest_frame.add_child(box_np)
+	quest_frame.move_child(box_np, 0)
+
+	var top_band := ColorRect.new()
+	top_band.color = Color(0.0, 0.0, 0.0, 0.08)
+	top_band.position = Vector2(10.0, 8.0)
+	top_band.size = Vector2(fsize.x - 20.0, 58.0)
+	top_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_band.show_behind_parent = true
+	quest_frame.add_child(top_band)
+	quest_frame.move_child(top_band, 1)
+
+	if quest_plaque:
+		quest_plaque.texture = null
+		var plaque_np := NinePatchRect.new()
+		plaque_np.texture = TEX_GOLD_PLAQUE
+		plaque_np.patch_margin_left = 75
+		plaque_np.patch_margin_top = 24
+		plaque_np.patch_margin_right = 75
+		plaque_np.patch_margin_bottom = 24
+		plaque_np.size = Vector2(596.0, 92.0) / 0.601
+		plaque_np.scale = Vector2(0.601, 0.601)
+		plaque_np.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		plaque_np.show_behind_parent = true
+		quest_plaque.add_child(plaque_np)
+		quest_plaque.move_child(plaque_np, 0)
+
+	if quest_pass_pill:
+		quest_pass_pill.texture = TEX_EMPTY_CARD_SLOT
+		quest_pass_pill.self_modulate = Color(0.0, 0.0, 0.0, 0.71)
+		quest_pass_pill.patch_margin_left = 22
+		quest_pass_pill.patch_margin_top = 18
+		quest_pass_pill.patch_margin_right = 22
+		quest_pass_pill.patch_margin_bottom = 18
+
+	_quest_stars.clear()
+	if quest_stars_row:
+		for c in quest_stars_row.get_children():
+			c.queue_free()
+		for i in range(3):
+			var st := TextureRect.new()
+			st.custom_minimum_size = Vector2(54, 54)
+			st.texture = TEX_QUEST_STAR_EMPTY
+			st.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			st.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			st.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			quest_stars_row.add_child(st)
+			_quest_stars.append(st)
+
+
+func _close_current_quest() -> void:
+	if not quest_modal.visible or _quest_closing:
+		return
+	if _quest_tween and _quest_tween.is_valid():
+		_quest_tween.kill()
+	_quest_closing = true
+	var dur := 0.7 * clampf(quest_frame.scale.x, 0.1, 1.0)
+	_quest_tween = create_tween()
+	_quest_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_quest_tween.tween_property(quest_frame, "scale", Vector2.ZERO, dur).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_quest_tween.tween_callback(func():
+		close_all_modals()
+	)
+
+
+func open_current_quest(quest_id: String, live_stats: Dictionary, earned_stars_override: int = -1) -> void:
+	close_all_modals()
+	dimmer.visible = false
+	quest_modal.visible = true
+	quest_frame.scale = Vector2.ZERO
+
+	var earned_stars: int = clampi(earned_stars_override if earned_stars_override >= 0 else (GameManager.get_quest_stars(quest_id) if GameManager else 0), 0, 3)
+	for i in range(_quest_stars.size()):
+		_quest_stars[i].texture = TEX_QUEST_STAR_FULL if i < earned_stars else TEX_QUEST_STAR_EMPTY
 
 	var q_data: Dictionary = Database.get_quest(quest_id) if (quest_id != "" and Database) else {}
 	var conditions: Array = q_data.get("conditions", [])
 
-	if conditions.is_empty():
-		var lbl := Label.new()
-		lbl.text = "Defeat your opponent in battle!\n(No bonus quest conditions for this match)"
-		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		lbl.add_theme_font_size_override("font_size", 20)
-		lbl.add_theme_color_override("font_color", Color.WHITE)
-		quest_rows_box.add_child(lbl)
-		return
+	var cond_text := "All Quests Cleared! Tight!"
+	var status_text := ""
+	var achievable := true
 
-	var eval_stats := live_stats.duplicate(true)
-	eval_stats["won"] = true # Evaluate mid-match achievability assuming player wins
-	var audit: Array = StarConditionEvaluator.audit_star_conditions(conditions, eval_stats)
+	if earned_stars < 3:
+		if conditions.is_empty():
+			cond_text = "Beat your opponent to win a star!"
+		else:
+			var active_idx := clampi(earned_stars, 0, conditions.size() - 1)
+			var eval_stats := live_stats.duplicate(true)
+			eval_stats["won"] = true
+			var audit: Array = StarConditionEvaluator.audit_star_conditions(conditions, eval_stats)
+			if active_idx < audit.size():
+				var item: Dictionary = audit[active_idx]
+				var cond_id := str(item.get("condition_id", ""))
+				cond_text = str(item.get("description", "Beat your opponent to win a star!"))
+				achievable = bool(item.get("passed", true))
+				var detail := str(item.get("detail", ""))
+				if cond_id != "JustWin" and detail != "" and detail != "Match Won":
+					status_text = detail
 
-	for i in range(audit.size()):
-		var item: Dictionary = audit[i]
-		var desc := str(item.get("description", "Objective %d" % (i + 1)))
-		var detail := str(item.get("detail", ""))
-		var achievable := bool(item.get("passed", true))
+	if quest_cond_lbl:
+		quest_cond_lbl.text = cond_text
+	if quest_status_lbl:
+		quest_status_lbl.text = status_text
+		quest_status_lbl.visible = (status_text != "")
+	if quest_pass_lbl:
+		quest_pass_lbl.text = "Achievable" if achievable else "Failed"
+		quest_pass_lbl.add_theme_color_override("font_color", Color(0.0, 1.0, 0.0, 1.0) if achievable else Color(1.0, 0.0, 0.0, 1.0))
 
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 12)
-
-		var star := TextureRect.new()
-		star.custom_minimum_size = Vector2(36, 36)
-		star.texture = TEX_STAR_FULL
-		star.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		star.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		star.modulate = Color(1.0, 0.92, 0.3, 1.0) if achievable else Color(0.45, 0.45, 0.45, 0.65)
-		row.add_child(star)
-
-		var text_col := VBoxContainer.new()
-		text_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var d_lbl := Label.new()
-		d_lbl.text = desc if detail == "" else "%s\n%s" % [desc, detail]
-		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		d_lbl.add_theme_font_size_override("font_size", 17)
-		d_lbl.add_theme_color_override("font_color", Color.WHITE)
-		d_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
-		d_lbl.add_theme_constant_override("outline_size", 4)
-		text_col.add_child(d_lbl)
-		row.add_child(text_col)
-
-		var status_pill := PanelContainer.new()
-		status_pill.custom_minimum_size = Vector2(124, 0)
-		var sb := StyleBoxTexture.new()
-		sb.texture = TEX_BTN_GREEN if achievable else TEX_BTN_RED
-		sb.texture_margin_left = 18
-		sb.texture_margin_top = 12
-		sb.texture_margin_right = 18
-		sb.texture_margin_bottom = 14
-		sb.content_margin_left = 14
-		sb.content_margin_right = 14
-		sb.content_margin_top = 4
-		sb.content_margin_bottom = 6
-		status_pill.add_theme_stylebox_override("panel", sb)
-		var st_lbl := Label.new()
-		st_lbl.text = "Achievable" if achievable else "Failed"
-		st_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		st_lbl.add_theme_font_size_override("font_size", 15)
-		st_lbl.add_theme_color_override("font_color", Color.WHITE)
-		st_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
-		st_lbl.add_theme_constant_override("outline_size", 3)
-		status_pill.add_child(st_lbl)
-		row.add_child(status_pill)
-
-		quest_rows_box.add_child(row)
+	_quest_tween = create_tween()
+	_quest_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_quest_tween.tween_property(quest_frame, "scale", Vector2.ONE, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_quest_tween.tween_callback(func():
+		_quest_tween = null
+	)
 
 
 func open_discard_pile(card_ids: Array[String], title_text: String = "Player's Discard Pile") -> void:

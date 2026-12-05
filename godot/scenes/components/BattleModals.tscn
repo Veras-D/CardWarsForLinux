@@ -116,7 +116,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-mouse_filter = 2
+mouse_filter = 0
 
 [node name="Frame" type="Panel" parent="CurrentQuestModal"]
 layout_mode = 1
@@ -125,12 +125,13 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -355.0
-offset_top = -180.0
-offset_right = 355.0
-offset_bottom = 200.0
+offset_left = -310.0
+offset_top = -126.0
+offset_right = 310.0
+offset_bottom = 198.0
 grow_horizontal = 2
 grow_vertical = 2
+mouse_filter = 2
 theme_override_styles/panel = SubResource("SB_FrameBlue")
 
 [node name="Plaque" type="TextureRect" parent="CurrentQuestModal/Frame"]
@@ -138,10 +139,10 @@ layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = -210.0
-offset_top = -62.0
-offset_right = 210.0
-offset_bottom = 52.0
+offset_left = -298.0
+offset_top = -96.0
+offset_right = 298.0
+offset_bottom = -4.0
 grow_horizontal = 2
 mouse_filter = 2
 texture = ExtResource("8_plaque")
@@ -153,19 +154,21 @@ layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_top = -6.0
+offset_top = -3.0
+offset_bottom = -3.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_colors/font_color = Color(1, 1, 1, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 1)
-theme_override_constants/outline_size = 5
+theme_override_constants/outline_size = 7
 theme_override_fonts/font = ExtResource("2_font")
-theme_override_font_sizes/font_size = 24
+theme_override_font_sizes/font_size = 44
 text = "Current Quest"
 horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="CloseBtn" type="Button" parent="CurrentQuestModal/Frame"]
+visible = false
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
@@ -185,26 +188,86 @@ theme_override_styles/hover = SubResource("SB_BtnRed")
 theme_override_styles/pressed = SubResource("SB_BtnRed")
 text = "X"
 
-[node name="VBox" type="VBoxContainer" parent="CurrentQuestModal/Frame"]
+[node name="ConditionLabel" type="Label" parent="CurrentQuestModal/Frame"]
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+offset_left = 26.0
+offset_top = 10.0
+offset_right = -26.0
+offset_bottom = 66.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0, 0, 0, 1)
+theme_override_fonts/font = ExtResource("2_font")
+theme_override_font_sizes/font_size = 24
+text = "Beat your opponent to win a star!"
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="StatusLabel" type="Label" parent="CurrentQuestModal/Frame"]
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+offset_left = 26.0
+offset_top = 80.0
+offset_right = -26.0
+offset_bottom = 136.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0, 0, 0, 1)
+theme_override_fonts/font = ExtResource("2_font")
+theme_override_font_sizes/font_size = 22
+text = ""
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 2
+
+[node name="PassFailPill" type="NinePatchRect" parent="CurrentQuestModal/Frame"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -190.0
+offset_top = -132.0
+offset_right = 190.0
+offset_bottom = -82.0
+grow_horizontal = 2
+grow_vertical = 0
+
+[node name="PassFailLabel" type="Label" parent="CurrentQuestModal/Frame/PassFailPill"]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 28.0
-offset_top = 64.0
-offset_right = -28.0
-offset_bottom = -28.0
 grow_horizontal = 2
 grow_vertical = 2
+theme_override_colors/font_color = Color(0, 1, 0, 1)
+theme_override_colors/font_outline_color = Color(0, 0, 0, 1)
+theme_override_constants/outline_size = 2
+theme_override_fonts/font = ExtResource("2_font")
+theme_override_font_sizes/font_size = 26
+text = "Achievable"
+horizontal_alignment = 1
+vertical_alignment = 1
 
-[node name="ConditionsScroll" type="ScrollContainer" parent="CurrentQuestModal/Frame/VBox"]
-layout_mode = 2
-size_flags_vertical = 3
-
-[node name="Rows" type="VBoxContainer" parent="CurrentQuestModal/Frame/VBox/ConditionsScroll"]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_constants/separation = 16
+[node name="StarsRow" type="HBoxContainer" parent="CurrentQuestModal/Frame"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -110.0
+offset_top = -68.0
+offset_right = 110.0
+offset_bottom = -12.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+theme_override_constants/separation = 18
+alignment = 1
 
 [node name="DiscardPileModal" type="Control" parent="."]
 visible = false
