@@ -927,8 +927,13 @@ func execute_card_script(
 			_log("Floop: Sacrificed %s to draw %d card(s)!" % [card_name, count])
 
 		"ReturnDiscardCard":
-			_return_discard_card(is_player)
-			_log("Floop: Retrieved top card from discard pile into hand!")
+			var ret_filter := ""
+			match val1_str.strip_edges():
+				"0": ret_filter = "CREATURE"
+				"1": ret_filter = "BUILDING"
+				"2": ret_filter = "SPELL"
+			_return_discard_card(is_player, ret_filter)
+			_log("Floop: Returned card from discard pile into hand!")
 
 		"RandomDiscardCard":
 			_discard_random_card(!is_player)
@@ -1107,15 +1112,22 @@ func _draw_cards(is_player: bool, count: int) -> void:
 		pass
 
 
-func _return_discard_card(is_player: bool) -> void:
+func _return_discard_card(is_player: bool, type_filter: String = "") -> void:
 	if battle_controller == null or not is_player:
 		return
-	if "player_discard_pile" in battle_controller and not battle_controller.player_discard_pile.is_empty():
-		var card_id = battle_controller.player_discard_pile.pop_back()
-		if Database and Database.cards_db.has(card_id):
-			var card_data = Database.get_card(card_id)
-			if battle_controller.has_method("add_card_to_hand"):
-				battle_controller.add_card_to_hand(card_data)
+	if battle_controller.has_method("prompt_discard_selection") and battle_controller.get("battle_modals") != null:
+		battle_controller.prompt_discard_selection(type_filter, "Player's Discard Pile")
+		return
+	var matches: Array[String] = battle_controller.get_filtered_discard_ids(true, type_filter) if battle_controller.has_method("get_filtered_discard_ids") else []
+	if matches.is_empty():
+		return
+	var card_id := matches[0]
+	if battle_controller.has_method("remove_card_from_discard"):
+		battle_controller.remove_card_from_discard(true, card_id)
+	if Database and Database.cards_db.has(card_id):
+		var card_data = Database.get_card(card_id)
+		if battle_controller.has_method("add_card_to_hand"):
+			battle_controller.add_card_to_hand(card_data)
 
 
 func _discard_random_card(is_player: bool) -> void:
@@ -1125,9 +1137,12 @@ func _discard_random_card(is_player: bool) -> void:
 		if battle_controller.hand_container.get_child_count() > 0:
 			var idx = randi() % battle_controller.hand_container.get_child_count()
 			var card_node = battle_controller.hand_container.get_child(idx)
-			var c_id = card_node.card_data.get("id", "") if "card_data" in card_node else ""
-			if "player_discard_pile" in battle_controller and c_id != "":
-				battle_controller.player_discard_pile.append(c_id)
+			var c_id = str(card_node.card_data.get("id", "")) if "card_data" in card_node else ""
+			if c_id != "":
+				if battle_controller.has_method("add_card_to_discard"):
+					battle_controller.add_card_to_discard(true, c_id)
+				elif "player_discard_pile" in battle_controller:
+					battle_controller.player_discard_pile.push_front(c_id)
 			card_node.queue_free()
 
 
@@ -1151,10 +1166,14 @@ func _sacrifice_creature(lane: LaneSlot) -> void:
 	# without playing CreatureDeath SFX, death VO, or spawning a tombstone.
 	if battle_controller and "arena_3d" in battle_controller and battle_controller.arena_3d:
 		battle_controller.arena_3d.despawn_lane_entity_animated(lane.is_player, lane.lane_index, false)
-	if lane.is_player and battle_controller and "player_discard_pile" in battle_controller:
-		battle_controller.player_discard_pile.append(dead_data.get("id", ""))
-	elif not lane.is_player and battle_controller and "opponent_discard_pile" in battle_controller:
-		battle_controller.opponent_discard_pile.append(dead_data.get("id", ""))
+	var dead_id := str(dead_data.get("id", ""))
+	if battle_controller and dead_id != "":
+		if battle_controller.has_method("add_card_to_discard"):
+			battle_controller.add_card_to_discard(lane.is_player, dead_id)
+		elif lane.is_player and "player_discard_pile" in battle_controller:
+			battle_controller.player_discard_pile.push_front(dead_id)
+		elif not lane.is_player and "opponent_discard_pile" in battle_controller:
+			battle_controller.opponent_discard_pile.push_front(dead_id)
 
 
 func _damage_opposing_hero(from_player: bool, amount: int) -> void:

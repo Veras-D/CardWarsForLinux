@@ -66,7 +66,21 @@ func can_cast(spell_data: Dictionary, current_mp: int, is_player: bool = true) -
 			"reason": "Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, current_mp]
 		}
 
-	var scope = get_target_scope(spell_data.get("script_name", ""))
+	var script_name := str(spell_data.get("script_name", ""))
+	if script_name == "ReturnCard" and battle_controller and battle_controller.has_method("get_filtered_discard_ids"):
+		var raw_v1 := str(spell_data.get("val1", "")).strip_edges()
+		var type_filter := ""
+		match raw_v1:
+			"0": type_filter = "CREATURE"
+			"1": type_filter = "BUILDING"
+			"2": type_filter = "SPELL"
+		if battle_controller.get_filtered_discard_ids(is_player, type_filter).is_empty():
+			return {
+				"allowed": false,
+				"reason": "No matching card in discard pile for %s!" % spell_data.get("name", "Spell")
+			}
+
+	var scope = get_target_scope(script_name)
 	if scope != TargetScope.NONE:
 		var targets = get_valid_lane_targets(spell_data, is_player)
 		if targets.is_empty():
@@ -207,17 +221,28 @@ func cast_spell(spell_data: Dictionary, target_lane: LaneSlot = null, is_player:
 			result.message = "Conjured a random card!"
 
 		"ReturnCard":
-			# Retrieve card from discard pile if available
-			var discard = battle_controller.player_discard_pile if is_player and "player_discard_pile" in battle_controller else []
-			if not discard.is_empty():
-				var card_id = discard.pop_back()
-				var card_data = Database.get_card(card_id)
-				if not card_data.is_empty() and is_player and "hand_container" in battle_controller:
-					var card_scene = preload("res://scenes/components/CardView.tscn").instantiate()
-					battle_controller.hand_container.add_child(card_scene)
-					card_scene.render_card(card_data)
-					card_scene.card_clicked.connect(battle_controller._on_hand_card_clicked)
-				result.message = "Returned %s from discard pile to hand!" % card_data.get("name", "Card")
+			var raw_v1 := str(spell_data.get("val1", "")).strip_edges()
+			var type_filter := ""
+			match raw_v1:
+				"0": type_filter = "CREATURE"
+				"1": type_filter = "BUILDING"
+				"2": type_filter = "SPELL"
+			if is_player and battle_controller and battle_controller.has_method("prompt_discard_selection") and battle_controller.get("battle_modals") != null:
+				battle_controller.prompt_discard_selection(type_filter, "Player's Discard Pile")
+				result.message = "Choose a card from your Discard Pile!"
+			elif battle_controller and battle_controller.has_method("get_filtered_discard_ids"):
+				var matches: Array[String] = battle_controller.get_filtered_discard_ids(is_player, type_filter)
+				if not matches.is_empty():
+					var card_id := matches[0]
+					battle_controller.remove_card_from_discard(is_player, card_id)
+					var card_data = Database.get_card(card_id)
+					if is_player and battle_controller.has_method("add_card_to_hand"):
+						battle_controller.add_card_to_hand(card_data)
+					elif not is_player and "opponent_hand" in battle_controller:
+						battle_controller.opponent_hand.append(card_data)
+					result.message = "Returned %s from discard pile to hand!" % card_data.get("name", "Card")
+				else:
+					result.message = "No matching card in discard pile!"
 			else:
 				result.message = "Discard pile was empty!"
 

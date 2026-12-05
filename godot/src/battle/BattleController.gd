@@ -838,6 +838,13 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 					target_lane.flash_invalid()
 				log_message("❌ Invalid target for %s!" % card_data.get("name", "Spell"))
 				return false
+		else:
+			var cast_check := spell_resolver.can_cast(card_data, player_mp, true)
+			if not cast_check.get("allowed", true):
+				if target_lane:
+					target_lane.flash_invalid()
+				log_message("❌ " + str(cast_check.get("reason", "Cannot cast %s!" % card_data.get("name", "Spell"))))
+				return false
 
 		# Deduct MP
 		player_mp -= cost
@@ -869,8 +876,8 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 	if vo_manager:
 		vo_manager.play_event(GameManager.player_hero_name, VOManager.VOEvent.PLAY_SPELL, true)
 
-	# Move to discard pile
-	player_discard_pile.append(card_data.get("id", ""))
+	# Move to discard pile (newest-first, matching Unity GameState.DiscardCard)
+	add_card_to_discard(true, str(card_data.get("id", "")))
 
 	# Remove from hand and reset selection
 	_consume_selected_hand_card()
@@ -899,6 +906,11 @@ func _prompt_floop_confirmation(lane: LaneSlot) -> void:
 	if floop_cost <= 0 or player_mp < floop_cost:
 		log_message("Not enough MP to Floop! (Need %d MP)" % floop_cost)
 		return
+	if str(data.get("script_name", "")) == "ReturnDiscardCard":
+		var ret_filter := card_type_from_val(str(data.get("val1", "")))
+		if get_filtered_discard_ids(true, ret_filter).is_empty():
+			log_message("No matching card in Discard Pile!")
+			return
 
 	if battle_modals:
 		_pending_confirm_mode = "floop"
@@ -1115,6 +1127,8 @@ func _execute_leader_power(is_player_owner: bool, char_id: String) -> void:
 	var pending_draw_count := 0
 	var pending_atk_bonus := 0
 	var pending_heal := false
+	var pending_return_card := false
+	var pending_return_filter := ""
 	var effect_log := ""
 
 	match script_name:
@@ -1146,6 +1160,11 @@ func _execute_leader_power(is_player_owner: bool, char_id: String) -> void:
 		"DrawCardsLeader":
 			pending_draw_count = maxi(1, int(leader.get("val1", "2")))
 			effect_log = "⚡ %s activated %s's Power: Drew %d card(s)!" % [owner_tag, hero_name, pending_draw_count]
+		"ReturnCardLeader", "ReturnCardTypeLeader":
+			pending_return_card = true
+			if script_name == "ReturnCardTypeLeader":
+				pending_return_filter = str(leader.get("for_card_type", "")).strip_edges().to_upper()
+			effect_log = "⚡ %s activated %s's Power: Returned a card from the Discard Pile!" % [owner_tag, hero_name]
 		_:
 			pending_atk_bonus = 1
 			for lane in lanes:
@@ -1176,6 +1195,20 @@ func _execute_leader_power(is_player_owner: bool, char_id: String) -> void:
 		else:
 			for _i in range(pending_draw_count):
 				_draw_opponent_card()
+	if pending_return_card:
+		if is_player_owner and battle_modals != null:
+			prompt_discard_selection(pending_return_filter, "Player's Discard Pile")
+		else:
+			var ret_matches := get_filtered_discard_ids(is_player_owner, pending_return_filter)
+			if not ret_matches.is_empty():
+				var chosen_id := ret_matches[0]
+				remove_card_from_discard(is_player_owner, chosen_id)
+				var chosen_data := Database.get_card(chosen_id) if Database else {}
+				if not chosen_data.is_empty():
+					if is_player_owner:
+						add_card_to_hand(chosen_data)
+					else:
+						opponent_hand.append(chosen_data)
 
 	# Unity CWFloopActionManager.DoSequenceSpawnCreature: pan camera one-by-one to each affected creature (1.0s each)
 	if not effect_lanes.is_empty():
@@ -1705,7 +1738,7 @@ func execute_opponent_turn() -> void:
 						return
 					did_focus_opp = true
 					var res = spell_resolver.cast_spell(c_data, target, false)
-					opponent_discard_pile.append(str(c_data.get("id", "")))
+					add_card_to_discard(false, str(c_data.get("id", "")))
 					log_message("%s cast %s! %s" % [
 						GameManager.opponent_hero_name, c_data.get("name", "Spell"), res.get("message", "")
 					])
@@ -2026,6 +2059,7 @@ func _on_retry_match_pressed() -> void:
 func _on_creature_destroyed(lane: LaneSlot, dead_data: Dictionary) -> void:
 	if arena_3d:
 		arena_3d.despawn_lane_entity_animated(lane.is_player, lane.lane_index, false)
+	add_card_to_discard(lane.is_player, str(dead_data.get("id", "")))
 	var creature_name = dead_data.get("name", "Creature")
 	if not lane.is_player:
 		match_enemy_creatures_defeated += 1
@@ -2082,13 +2116,16 @@ func _on_creature_destroyed(lane: LaneSlot, dead_data: Dictionary) -> void:
 			"label": "R.I.P."
 		})
 		log_message("Your %s was destroyed!" % creature_name)
+		_update_ui()
 
-func _on_building_destroyed(lane: LaneSlot, _dead_data: Dictionary) -> void:
+func _on_building_destroyed(lane: LaneSlot, dead_data: Dictionary) -> void:
 	if arena_3d:
 		arena_3d.despawn_lane_entity_animated(lane.is_player, lane.lane_index, true)
+	add_card_to_discard(lane.is_player, str(dead_data.get("id", "")))
 	if vo_manager and GameManager:
 		var owner_hero := GameManager.player_hero_name if lane.is_player else GameManager.opponent_hero_name
 		vo_manager.play_event(owner_hero, VOManager.VOEvent.BUILDING_DESTROYED, lane.is_player)
+	_update_ui()
 
 
 func _on_loot_collected(lane: LaneSlot, loot_type: String, drop_data: Dictionary) -> void:
@@ -2136,8 +2173,80 @@ func _on_pause_quick_pressed() -> void:
 		battle_modals._play_ui_sfx(BattleModals.SFX_UI_SELECT)
 		battle_modals.open_leave_battle()
 
+func card_type_from_val(raw_val: String) -> String:
+	match raw_val.strip_edges():
+		"0": return "CREATURE"
+		"1": return "BUILDING"
+		"2": return "SPELL"
+		_: return ""
+
+
+func add_card_to_discard(is_player: bool, card_id: String) -> void:
+	## Inserts at index 0 (newest-first) to match Unity GameState.DiscardCard.
+	if card_id == "":
+		return
+	if is_player:
+		player_discard_pile.push_front(card_id)
+	else:
+		opponent_discard_pile.push_front(card_id)
+
+
+func remove_card_from_discard(is_player: bool, card_id: String) -> bool:
+	if card_id == "":
+		return false
+	var pile := player_discard_pile if is_player else opponent_discard_pile
+	var idx := pile.find(card_id)
+	if idx < 0:
+		return false
+	pile.remove_at(idx)
+	return true
+
+
+func get_filtered_discard_ids(is_player: bool, type_filter: String = "") -> Array[String]:
+	var pile := player_discard_pile if is_player else opponent_discard_pile
+	var out: Array[String] = []
+	var wanted := type_filter.strip_edges().to_upper()
+	for cid in pile:
+		if wanted == "":
+			out.append(cid)
+			continue
+		var c_data := Database.get_card(cid) if Database else {}
+		if str(c_data.get("type", "")).to_upper() == wanted:
+			out.append(cid)
+	return out
+
+
+func prompt_discard_selection(type_filter: String = "", title_text: String = "Player's Discard Pile") -> void:
+	var matches := get_filtered_discard_ids(true, type_filter)
+	if matches.is_empty():
+		log_message("No matching cards in Discard Pile!")
+		return
+	if battle_modals == null or not battle_modals.has_method("open_discard_selection"):
+		var fallback_id := matches[0]
+		remove_card_from_discard(true, fallback_id)
+		var fallback_data := Database.get_card(fallback_id) if Database else {}
+		if not fallback_data.is_empty():
+			add_card_to_hand(fallback_data)
+		_update_ui()
+		return
+	battle_modals._play_ui_sfx(BattleModals.SFX_UI_SELECT)
+	battle_modals.open_discard_selection(matches, title_text, func(chosen_id: String):
+		remove_card_from_discard(true, chosen_id)
+		var chosen_data := Database.get_card(chosen_id) if Database else {}
+		if not chosen_data.is_empty():
+			add_card_to_hand(chosen_data)
+			log_message("Returned %s from Discard Pile to hand!" % str(chosen_data.get("name", "Card")))
+		_update_ui()
+	)
+
+
 func _on_discard_pile_pressed() -> void:
+	## Matches Unity CWDiscardPileSet: clickable only during P1Setup while no modal is active.
+	if _in_battle_phase_hud or not is_action_allowed():
+		return
 	if battle_modals:
+		if battle_modals.is_any_modal_open():
+			return
 		battle_modals._play_ui_sfx(BattleModals.SFX_UI_SELECT)
 		battle_modals.open_discard_pile(player_discard_pile, "Player's Discard Pile")
 
@@ -2202,6 +2311,10 @@ func _can_lane_floop_now(lane: LaneSlot) -> bool:
 	var floop_cost := int(lane.creature_data.get("floop_cost", 0))
 	if floop_cost <= 0 or player_mp < floop_cost:
 		return false
+	if str(lane.creature_data.get("script_name", "")) == "ReturnDiscardCard":
+		var ret_filter := card_type_from_val(str(lane.creature_data.get("val1", "")))
+		if get_filtered_discard_ids(true, ret_filter).is_empty():
+			return false
 	return true
 
 

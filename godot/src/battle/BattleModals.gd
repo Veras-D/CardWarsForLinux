@@ -79,7 +79,9 @@ const TEX_BOOK: Texture2D = preload("res://assets/textures/battle/hud/Book.png")
 @onready var quest_close_btn: Button = $CurrentQuestModal/Frame/CloseBtn
 
 @onready var discard_modal: Control = $DiscardPileModal
+@onready var discard_frame: Panel = $DiscardPileModal/Frame
 @onready var discard_title_lbl: Label = $DiscardPileModal/Frame/TitleLabel
+@onready var discard_scroll: ScrollContainer = $DiscardPileModal/Frame/Scroll
 @onready var discard_grid: GridContainer = $DiscardPileModal/Frame/Scroll/Grid
 @onready var discard_empty_lbl: Label = $DiscardPileModal/Frame/EmptyLabel
 @onready var discard_close_btn: Button = $DiscardPileModal/Frame/CloseBtn
@@ -105,6 +107,12 @@ var _slide_animating: bool = false
 var _quest_tween: Tween = null
 var _quest_closing: bool = false
 var _quest_stars: Array[TextureRect] = []
+var _discard_row_box: HBoxContainer = null
+var _discard_select_cb: Callable = Callable()
+var _discard_press_pos: Vector2 = Vector2.ZERO
+var _discard_dragging: bool = false
+var _discard_drag_scroll_x: int = 0
+var _discard_card_consumed_click: bool = false
 
 signal battle_banner_finished
 
@@ -166,6 +174,7 @@ func _ready() -> void:
 	_stop_turn_banners()
 	quest_modal.visible = false
 	discard_modal.visible = false
+	_discard_select_cb = Callable()
 	leave_modal.visible = false
 	magic_warn_modal.visible = false
 
@@ -209,6 +218,7 @@ func _ready() -> void:
 	)
 	_style_confirm_modals()
 	_style_current_quest_modal()
+	_style_discard_modal()
 	_build_inspection_and_confirm_ui()
 
 
@@ -232,6 +242,7 @@ func _stop_slide_tween() -> void:
 	dimmer.modulate.a = 1.0
 	leave_modal.position = Vector2.ZERO
 	magic_warn_modal.position = Vector2.ZERO
+	discard_modal.position = Vector2.ZERO
 
 
 func _stop_quest_tween() -> void:
@@ -250,6 +261,7 @@ func close_all_modals() -> void:
 	dimmer.visible = false
 	quest_modal.visible = false
 	discard_modal.visible = false
+	_discard_select_cb = Callable()
 	leave_modal.visible = false
 	magic_warn_modal.visible = false
 	dismiss_inspection(false)
@@ -648,27 +660,107 @@ func open_current_quest(quest_id: String, live_stats: Dictionary, earned_stars_o
 
 
 func open_discard_pile(card_ids: Array[String], title_text: String = "Player's Discard Pile") -> void:
-	close_all_modals()
-	dimmer.visible = true
-	discard_modal.visible = true
-	discard_title_lbl.text = title_text
+	_open_discard_modal(card_ids, title_text, Callable())
 
-	for c in discard_grid.get_children():
+
+func open_discard_selection(card_ids: Array[String], title_text: String, on_selected: Callable) -> void:
+	_open_discard_modal(card_ids, title_text, on_selected)
+
+
+func _open_discard_modal(card_ids: Array[String], title_text: String, on_selected: Callable) -> void:
+	_open_slide_modal(discard_modal)
+	_discard_select_cb = on_selected
+	discard_title_lbl.text = title_text
+	if discard_empty_lbl:
+		discard_empty_lbl.visible = false
+	_populate_discard_cards(card_ids)
+
+
+func _populate_discard_cards(card_ids: Array[String]) -> void:
+	if _discard_row_box == null:
+		return
+	for c in _discard_row_box.get_children():
 		c.queue_free()
 
-	discard_empty_lbl.visible = card_ids.is_empty()
+	# Unity UIGrid (arrangement = Vertical, maxPerLine = 2): fill 2 rows per column left-to-right.
+	var col_box: VBoxContainer = null
+	var idx := 0
+	var card_size := Vector2(124.0, 176.0)
 	for cid in card_ids:
 		var c_data := Database.get_card(cid) if Database else {}
 		if c_data.is_empty():
 			continue
-		var holder := Control.new()
-		holder.custom_minimum_size = Vector2(138, 192)
-		discard_grid.add_child(holder)
+		if idx % 2 == 0:
+			col_box = VBoxContainer.new()
+			col_box.add_theme_constant_override("separation", 14)
+			col_box.mouse_filter = Control.MOUSE_FILTER_PASS
+			_discard_row_box.add_child(col_box)
 		var cv := CardViewScene.instantiate()
-		holder.add_child(cv)
-		if cv.has_method("render_card"):
-			cv.render_card(c_data)
-		cv.scale = Vector2(0.84, 0.84)
+		cv.mouse_filter = Control.MOUSE_FILTER_PASS
+		col_box.add_child(cv)
+		if cv.has_method("render_card_at_size"):
+			cv.render_card_at_size(c_data, card_size)
+		else:
+			if cv.has_method("render_card"):
+				cv.render_card(c_data)
+			cv.custom_minimum_size = card_size
+		var card_id_copy := str(cid)
+		cv.gui_input.connect(func(ev: InputEvent):
+			_on_discard_card_gui_input(ev, card_id_copy)
+		)
+		idx += 1
+
+
+func _on_discard_card_gui_input(ev: InputEvent, card_id: String) -> void:
+	if not (ev is InputEventMouseButton):
+		return
+	var mb := ev as InputEventMouseButton
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if mb.pressed:
+		_discard_press_pos = get_global_mouse_position()
+		_discard_dragging = true
+		_discard_drag_scroll_x = discard_scroll.scroll_horizontal if discard_scroll else 0
+	else:
+		var was_tap := _discard_dragging and get_global_mouse_position().distance_to(_discard_press_pos) < 12.0
+		_discard_dragging = false
+		if was_tap and _discard_select_cb.is_valid() and not _slide_animating:
+			_discard_card_consumed_click = true
+			var cb := _discard_select_cb
+			_discard_select_cb = Callable()
+			_play_ui_sfx(SFX_UI_SELECT)
+			_close_slide_modal(discard_modal, func():
+				cb.call(card_id)
+			)
+
+
+func _on_discard_backdrop_input(ev: InputEvent) -> void:
+	if not discard_modal.visible or _slide_animating:
+		return
+	if ev is InputEventMouseMotion and _discard_dragging and discard_scroll:
+		var dx := int(round(_discard_press_pos.x - get_global_mouse_position().x))
+		discard_scroll.scroll_horizontal = maxi(0, _discard_drag_scroll_x + dx)
+		return
+	if not (ev is InputEventMouseButton):
+		return
+	var mb := ev as InputEventMouseButton
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if mb.pressed:
+		_discard_card_consumed_click = false
+		_discard_press_pos = get_global_mouse_position()
+		_discard_dragging = true
+		_discard_drag_scroll_x = discard_scroll.scroll_horizontal if discard_scroll else 0
+	else:
+		var was_tap := _discard_dragging and get_global_mouse_position().distance_to(_discard_press_pos) < 12.0
+		_discard_dragging = false
+		if _discard_card_consumed_click:
+			_discard_card_consumed_click = false
+			return
+		# Unity DiscardCloseButton (10x10 fullscreen collider): tap anywhere closes unless selecting a card.
+		if was_tap and not _discard_select_cb.is_valid():
+			_play_ui_sfx(SFX_CANCEL)
+			_close_slide_modal(discard_modal)
 
 
 func _apply_riveted_btn_skin(btn: Button, tex: Texture2D, btn_size: Vector2, border_scale: float = 0.72) -> void:
@@ -688,11 +780,8 @@ func _apply_riveted_btn_skin(btn: Button, tex: Texture2D, btn_size: Vector2, bor
 	btn.add_child(np)
 
 
-func _apply_riveted_modal_skin(modal_root: Control, fsize: Vector2, label_names: Array[String], green_btn: Button, red_btn: Button, btn_size: Vector2) -> void:
-	## Shared Unity riveted dialog skin (PopUpSprite_2 backing inside QuestInfo_BG2_Small riveted steel frame).
-	var frame := modal_root.get_node_or_null("Frame") as Panel
-	if frame == null:
-		return
+func _apply_riveted_frame_bg(frame: Panel, fsize: Vector2, frame_scale: float = 0.48) -> Control:
+	## Applies Unity PopUpSprite_2 backing inside QuestInfo_BG2_Small riveted steel frame and returns the inner clip Control.
 	frame.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 
 	var bg_clip := Control.new()
@@ -715,12 +804,21 @@ func _apply_riveted_modal_skin(modal_root: Control, fsize: Vector2, label_names:
 	outer_frame.patch_margin_top = 52
 	outer_frame.patch_margin_right = 65
 	outer_frame.patch_margin_bottom = 58
-	outer_frame.size = fsize / 0.48
-	outer_frame.scale = Vector2(0.48, 0.48)
+	outer_frame.size = fsize / frame_scale
+	outer_frame.scale = Vector2(frame_scale, frame_scale)
 	outer_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	outer_frame.show_behind_parent = true
 	frame.add_child(outer_frame)
 	frame.move_child(outer_frame, 1)
+	return bg_clip
+
+
+func _apply_riveted_modal_skin(modal_root: Control, fsize: Vector2, label_names: Array[String], green_btn: Button, red_btn: Button, btn_size: Vector2) -> void:
+	## Shared Unity riveted dialog skin (PopUpSprite_2 backing inside QuestInfo_BG2_Small riveted steel frame).
+	var frame := modal_root.get_node_or_null("Frame") as Panel
+	if frame == null:
+		return
+	_apply_riveted_frame_bg(frame, fsize, 0.48)
 
 	for lbl_name in label_names:
 		var lbl := frame.get_node_or_null(lbl_name) as Label
@@ -735,6 +833,58 @@ func _apply_riveted_modal_skin(modal_root: Control, fsize: Vector2, label_names:
 	_apply_riveted_btn_skin(red_btn, TEX_BTN_RED, btn_size, 0.72)
 
 
+func _style_discard_modal() -> void:
+	## Matches Unity P_2_DiscardPile: QuestInfo_BG2_Small over PopUpSprite_2, dark BG_Title header band,
+	## un-outlined white HeaderLabel, no visible X button (fullscreen click-to-close), horizontal 2-row grid.
+	if discard_frame == null:
+		return
+	var fsize := Vector2(760.0, 532.0)
+	var bg_clip := _apply_riveted_frame_bg(discard_frame, fsize, 0.44)
+
+	# Dark top header strip (Unity BG_Title EmptyCardSlot alpha ~0.39) behind HeaderLabel
+	var header_band := ColorRect.new()
+	header_band.position = Vector2(0.0, 0.0)
+	header_band.size = Vector2(bg_clip.size.x, 98.0)
+	header_band.color = Color(0.04, 0.10, 0.14, 0.34)
+	header_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg_clip.add_child(header_band)
+
+	if discard_title_lbl:
+		discard_title_lbl.offset_top = 20.0
+		discard_title_lbl.offset_bottom = 100.0
+		discard_title_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		discard_title_lbl.add_theme_font_size_override("font_size", 52)
+		discard_title_lbl.add_theme_color_override("font_color", Color.WHITE)
+		discard_title_lbl.add_theme_constant_override("outline_size", 0)
+		discard_title_lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0))
+
+	if discard_close_btn:
+		discard_close_btn.visible = false
+	if discard_empty_lbl:
+		discard_empty_lbl.visible = false
+
+	if discard_grid:
+		discard_grid.visible = false
+	if discard_scroll:
+		discard_scroll.offset_left = 30.0
+		discard_scroll.offset_top = 114.0
+		discard_scroll.offset_right = -30.0
+		discard_scroll.offset_bottom = -24.0
+		discard_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		discard_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		discard_scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+		_discard_row_box = HBoxContainer.new()
+		_discard_row_box.name = "RowBox"
+		_discard_row_box.add_theme_constant_override("separation", 18)
+		_discard_row_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		_discard_row_box.mouse_filter = Control.MOUSE_FILTER_PASS
+		discard_scroll.add_child(_discard_row_box)
+
+	for target in [dimmer, discard_modal, discard_frame, discard_scroll]:
+		if target:
+			target.gui_input.connect(_on_discard_backdrop_input)
+
+
 func _style_confirm_modals() -> void:
 	_apply_riveted_modal_skin(leave_modal, Vector2(492.0, 352.0), ["Title", "Body"], leave_quit_btn, leave_stay_btn, Vector2(176, 94))
 	if leave_stay_btn:
@@ -744,7 +894,7 @@ func _style_confirm_modals() -> void:
 
 func _get_modal_offscreen_y() -> float:
 	var vp_h: float = maxf(get_viewport_rect().size.y, 720.0)
-	return -(vp_h * 0.5 + 180.0)
+	return -(vp_h * 0.5 + 320.0)
 
 
 func _open_slide_modal(modal_root: Control) -> void:

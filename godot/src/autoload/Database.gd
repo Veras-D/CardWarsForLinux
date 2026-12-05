@@ -113,6 +113,7 @@ func _load_leaders() -> void:
 			"val1": val1,
 			"val2": val2,
 			"for_faction": item.get("forFaction", ""),
+			"for_card_type": item.get("forCardType", ""),
 			"sprite_name": item.get("SpriteName", ""),
 			"sprite_name_hero": item.get("SpriteNameHero", ""),
 			"lv_up_scheme": item.get("LvUpSchemeID", "A"),
