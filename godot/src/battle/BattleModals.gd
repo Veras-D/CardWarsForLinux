@@ -139,6 +139,10 @@ var _ac_yes_btn: Button = null
 var _ac_no_btn: Button = null
 var _ac_cost_orb: TextureRect = null
 var _ac_cost_lbl: Label = null
+var _ab_tween: Tween = null
+var _ac_tween: Tween = null
+var _ab_closing: bool = false
+var _ac_closing: bool = false
 
 
 const SFX_UI_SELECT: String = "res://assets/audio/sfx/UI_Select.wav"
@@ -252,7 +256,81 @@ func close_all_modals() -> void:
 	modal_closed.emit()
 
 
+func _get_confirm_bar_rest_y() -> float:
+	var vp_h: float = maxf(get_viewport_rect().size.y, 720.0)
+	return vp_h - 140.0
+
+
+func _get_confirm_bar_offscreen_y() -> float:
+	var vp_h: float = maxf(get_viewport_rect().size.y, 720.0)
+	return vp_h + 24.0
+
+
+func _stop_inspect_tweens() -> void:
+	if _ab_tween and _ab_tween.is_valid():
+		_ab_tween.kill()
+	_ab_tween = null
+	_ab_closing = false
+	if _ac_tween and _ac_tween.is_valid():
+		_ac_tween.kill()
+	_ac_tween = null
+	_ac_closing = false
+	if _ability_banner:
+		_ability_banner.position.y = 4.0
+	if _ability_confirm_bar:
+		_ability_confirm_bar.position.y = _get_confirm_bar_rest_y()
+
+
+func _animate_ability_banner_in() -> void:
+	if _ab_tween and _ab_tween.is_valid():
+		_ab_tween.kill()
+	_ab_closing = false
+	if _ability_banner == null:
+		return
+	_ability_banner.visible = true
+	_ability_banner.position.y = -200.0
+	_ab_tween = create_tween()
+	_ab_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_ab_tween.tween_property(_ability_banner, "position:y", 4.0, 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_ab_tween.tween_callback(func(): _ab_tween = null)
+
+
+func _animate_confirm_bar_in() -> void:
+	if _ac_tween and _ac_tween.is_valid():
+		_ac_tween.kill()
+	_ac_closing = false
+	if _ability_confirm_bar == null:
+		return
+	_ability_confirm_bar.visible = true
+	_ability_confirm_bar.position.y = _get_confirm_bar_offscreen_y()
+	_ac_tween = create_tween()
+	_ac_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	# Matches Unity Q_10_YesNoAbility / Q_2_YesNo: 0.3s delay then 0.3s EaseInOut slide up
+	_ac_tween.tween_interval(0.3)
+	_ac_tween.tween_property(_ability_confirm_bar, "position:y", _get_confirm_bar_rest_y(), 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_ac_tween.tween_callback(func(): _ac_tween = null)
+
+
+func _animate_confirm_bar_out() -> void:
+	if _ability_confirm_bar == null or not _ability_confirm_bar.visible:
+		return
+	if _ac_tween and _ac_tween.is_valid():
+		_ac_tween.kill()
+	_ac_closing = true
+	_ac_tween = create_tween()
+	_ac_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_ac_tween.tween_property(_ability_confirm_bar, "position:y", _get_confirm_bar_offscreen_y(), 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_ac_tween.tween_callback(func():
+		_ac_closing = false
+		_ac_tween = null
+		if _ability_confirm_bar:
+			_ability_confirm_bar.visible = false
+			_ability_confirm_bar.position.y = _get_confirm_bar_rest_y()
+	)
+
+
 func dismiss_inspection(emit_signal: bool = true) -> void:
+	_stop_inspect_tweens()
 	if _info_backdrop:
 		_info_backdrop.visible = false
 	if _card_info_bar:
@@ -265,12 +343,37 @@ func dismiss_inspection(emit_signal: bool = true) -> void:
 		info_dismissed.emit()
 
 
-func hide_ability_confirm_bar_only() -> void:
-	## Matches Unity Q_2_YesNo reverse tween on "Yes" click while keeping Q_3_FloopDescription (_ability_banner) visible during PlayFloopAction.
+func dismiss_ability_animated(emit_signal: bool = false) -> void:
+	## Slides out top Ability banner & bottom confirm bar matching Unity reverse TweenPosition (0.3s).
 	if _info_backdrop:
 		_info_backdrop.visible = false
-	if _ability_confirm_bar:
-		_ability_confirm_bar.visible = false
+	if _ability_confirm_bar and _ability_confirm_bar.visible and not _ac_closing:
+		_animate_confirm_bar_out()
+	if _ability_banner and _ability_banner.visible and not _ab_closing:
+		if _ab_tween and _ab_tween.is_valid():
+			_ab_tween.kill()
+		_ab_closing = true
+		_ab_tween = create_tween()
+		_ab_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+		_ab_tween.tween_property(_ability_banner, "position:y", -200.0, 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		_ab_tween.tween_callback(func():
+			_ab_closing = false
+			_ab_tween = null
+			if _ability_banner:
+				_ability_banner.visible = false
+				_ability_banner.position.y = 4.0
+			if emit_signal:
+				info_dismissed.emit()
+		)
+	elif emit_signal:
+		info_dismissed.emit()
+
+
+func hide_ability_confirm_bar_only() -> void:
+	## Matches Unity Q_2_YesNo / Q_10_YesNoAbility reverse tween on "Yes" click while keeping top banner visible.
+	if _info_backdrop:
+		_info_backdrop.visible = false
+	_animate_confirm_bar_out()
 
 
 func _setup_turn_banner_anim(banner_root: Node3D, clip_name: StringName, use_alpha_scissor: bool = false) -> AnimationPlayer:
@@ -736,8 +839,7 @@ func show_card_info(card_data: Dictionary, current_atk: int = -1, current_def: i
 	_card_info_bar.visible = true
 
 
-func show_ability_confirmation(title_text: String, desc_text: String, tex_path: String, cost: int, question_text: String, subtitle_text: String = "Floop Ability") -> void:
-	dismiss_inspection(false)
+func _populate_ability_banner(title_text: String, desc_text: String, tex_path: String, subtitle_text: String) -> void:
 	_ab_title.text = title_text
 	_ab_desc.text = desc_text if desc_text != "" else "Activate ability."
 	_ab_subtitle.text = subtitle_text
@@ -757,7 +859,19 @@ func show_ability_confirmation(title_text: String, desc_text: String, tex_path: 
 	else:
 		_ab_portrait.texture = null
 
+
+func show_ability_banner_only(title_text: String, desc_text: String, tex_path: String, subtitle_text: String = "Hero Ability") -> void:
+	dismiss_inspection(false)
+	_populate_ability_banner(title_text, desc_text, tex_path, subtitle_text)
+	_animate_ability_banner_in()
+
+
+func show_ability_confirmation(title_text: String, desc_text: String, tex_path: String, cost: int, question_text: String, subtitle_text: String = "Floop Ability") -> void:
+	dismiss_inspection(false)
+	_populate_ability_banner(title_text, desc_text, tex_path, subtitle_text)
+
 	_ac_question.text = question_text
+	_ac_question.add_theme_font_size_override("font_size", 50 if question_text.length() <= 12 else 34)
 	if cost > 0:
 		_ac_cost_orb.visible = true
 		_ac_cost_lbl.text = str(cost)
@@ -765,8 +879,8 @@ func show_ability_confirmation(title_text: String, desc_text: String, tex_path: 
 		_ac_cost_orb.visible = false
 
 	_info_backdrop.visible = true
-	_ability_banner.visible = true
-	_ability_confirm_bar.visible = true
+	_animate_ability_banner_in()
+	_animate_confirm_bar_in()
 
 
 func _get_summon_panel_tex(fac: String) -> Texture2D:
@@ -1046,87 +1160,115 @@ func _build_inspection_and_confirm_ui() -> void:
 	_ab_subtitle.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_ability_banner.add_child(_ab_subtitle)
 
-	# 3. Bottom-center Confirm Bar (Unity Q_2_YesNo):
-	#    Center dark-slate bar + thin silver QuestInfo_BG frame, with full-height No / Yes buttons overlapping the left & right ends!
+	# 3. Bottom-center Confirm Bar (Unity Q_10_YesNoAbility / Q_2_YesNo, 0.55x Unity layout):
+	#    Opaque dark-slate QuestInfo_BG bar (502x112) tucked behind taller No / Yes riveted pills (172x124).
 	_ability_confirm_bar = Control.new()
 	_ability_confirm_bar.name = "AbilityConfirmBar"
 	_ability_confirm_bar.anchor_left = 0.5
 	_ability_confirm_bar.anchor_right = 0.5
 	_ability_confirm_bar.anchor_top = 1.0
 	_ability_confirm_bar.anchor_bottom = 1.0
-	_ability_confirm_bar.offset_left = -318
-	_ability_confirm_bar.offset_right = 318
-	_ability_confirm_bar.offset_top = -130
-	_ability_confirm_bar.offset_bottom = -4
+	_ability_confirm_bar.offset_left = -305
+	_ability_confirm_bar.offset_right = 305
+	_ability_confirm_bar.offset_top = -144
+	_ability_confirm_bar.offset_bottom = -8
 	_ability_confirm_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ability_confirm_bar.visible = false
 	add_child(_ability_confirm_bar)
 
 	var ac_center_bar := Control.new()
-	ac_center_bar.position = Vector2(36, 12)
-	ac_center_bar.size = Vector2(564, 104)
+	ac_center_bar.position = Vector2(54, 7)
+	ac_center_bar.size = Vector2(502, 121)
 	ac_center_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ability_confirm_bar.add_child(ac_center_bar)
 
 	var ac_bg := Panel.new()
 	ac_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ac_bg.offset_left = 7
-	ac_bg.offset_right = -7
-	ac_bg.offset_top = 7
-	ac_bg.offset_bottom = -7
+	ac_bg.offset_left = 10
+	ac_bg.offset_right = -10
+	ac_bg.offset_top = 10
+	ac_bg.offset_bottom = -12
 	var ac_sb := StyleBoxFlat.new()
-	ac_sb.bg_color = Color(0.137, 0.224, 0.251, 0.93)
+	ac_sb.bg_color = Color(0.137, 0.224, 0.251, 1.0)
 	ac_sb.set_corner_radius_all(6)
 	ac_bg.add_theme_stylebox_override("panel", ac_sb)
 	ac_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ac_center_bar.add_child(ac_bg)
 
-	var ac_frame := _make_scaled_ninepatch(TEX_QUEST_FRAME, Vector2(564, 104), 0.40, 60, 54)
+	var ac_frame := _make_scaled_ninepatch(TEX_QUEST_FRAME, Vector2(502, 121), 0.44, 60, 54)
 	ac_center_bar.add_child(ac_frame)
 
-	_ac_question = _make_outlined_label("Floop the Cornball?", 28, Color.WHITE, 2)
-	_ac_question.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.90))
-	_ac_question.add_theme_constant_override("shadow_offset_x", 1)
-	_ac_question.add_theme_constant_override("shadow_offset_y", 2)
+	_ac_question = _make_card_stat_label("Activate?", 50, Color.WHITE)
+	_ac_question.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.45))
+	_ac_question.add_theme_constant_override("shadow_offset_x", 4)
+	_ac_question.add_theme_constant_override("shadow_offset_y", 5)
 	_ac_question.add_theme_constant_override("line_spacing", -3)
-	_ac_question.position = Vector2(202, 16)
-	_ac_question.size = Vector2(232, 102)
+	_ac_question.position = Vector2(182, 9)
+	_ac_question.size = Vector2(246, 114)
 	_ac_question.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_ac_question.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_ac_question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_ability_confirm_bar.add_child(_ac_question)
 
-	_ac_no_btn = _make_textured_btn("No", TEX_BTN_RED, Vector2(184, 126), 31, 0.90)
+	var ac_btn_size := Vector2(182, 136)
+	_ac_no_btn = Button.new()
 	_ac_no_btn.position = Vector2(0, 0)
-	_ac_no_btn.size = Vector2(184, 126)
+	_ac_no_btn.size = ac_btn_size
 	_ac_no_btn.pressed.connect(func():
+		if _ac_closing:
+			return
 		_play_ui_sfx(SFX_CANCEL)
-		dismiss_inspection(true)
+		dismiss_ability_animated(true)
 		ability_cancelled.emit()
 	)
 	_ability_confirm_bar.add_child(_ac_no_btn)
 
 	var yes_holder := Control.new()
-	yes_holder.position = Vector2(452, 0)
-	yes_holder.size = Vector2(184, 126)
+	yes_holder.position = Vector2(428, 0)
+	yes_holder.size = ac_btn_size
 	_ability_confirm_bar.add_child(yes_holder)
 
-	_ac_yes_btn = _make_textured_btn("Yes", TEX_BTN_GREEN, Vector2(184, 126), 31, 0.90)
+	_ac_yes_btn = Button.new()
 	_ac_yes_btn.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_ac_yes_btn.pressed.connect(func():
+		if _ac_closing:
+			return
 		_play_ui_sfx(SFX_UI_SELECT)
 		hide_ability_confirm_bar_only()
 		ability_confirmed.emit()
 	)
 	yes_holder.add_child(_ac_yes_btn)
 
+	# Match Unity Q_10_YesNoAbility UISlicedSprite + child UILabel (Godot Button ignores font_shadow_color)
+	var ac_btn_sb := StyleBoxEmpty.new()
+	for pair in [[_ac_no_btn, TEX_BTN_RED, "No"], [_ac_yes_btn, TEX_BTN_GREEN, "Yes"]]:
+		var btn: Button = pair[0]
+		var tex: Texture2D = pair[1]
+		var txt: String = pair[2]
+		for st in ["normal", "hover", "pressed", "focus"]:
+			btn.add_theme_stylebox_override(st, ac_btn_sb)
+		var btn_np := _make_scaled_ninepatch(tex, ac_btn_size, 0.84375, 70, 58, 86)
+		btn_np.patch_margin_right = 60
+		btn_np.show_behind_parent = true
+		btn.add_child(btn_np)
+		var lbl := _make_card_stat_label(txt, 56, Color.WHITE)
+		lbl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		lbl.offset_bottom = -6
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.42))
+		lbl.add_theme_constant_override("shadow_offset_x", 3)
+		lbl.add_theme_constant_override("shadow_offset_y", 4)
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		btn.add_child(lbl)
+
 	_ac_cost_orb = TextureRect.new()
 	_ac_cost_orb.texture = TEX_FLOOP_COST
-	_ac_cost_orb.custom_minimum_size = Vector2(64, 66)
-	_ac_cost_orb.size = Vector2(64, 66)
+	_ac_cost_orb.custom_minimum_size = Vector2(62, 64)
+	_ac_cost_orb.size = Vector2(62, 64)
 	_ac_cost_orb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_ac_cost_orb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_ac_cost_orb.position = Vector2(124, -24)
+	_ac_cost_orb.position = Vector2(117, -22)
 	_ac_cost_orb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	yes_holder.add_child(_ac_cost_orb)
 

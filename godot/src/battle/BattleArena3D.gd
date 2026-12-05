@@ -94,6 +94,11 @@ const CAM_OPPONENT_SETUP_LOOK := Vector3(0.8365, 0.608, 0.0)
 const CAM_P1_SPELL_POS := Vector3(-1.735, 1.135, 0.0)
 const CAM_P1_SPELL_LOOK := Vector3(-0.84, -0.019, 0.0)
 
+const CAM_P1_LEADER_ABILITY_POS := Vector3(0.1135, 0.455, 0.0)
+const CAM_P1_LEADER_ABILITY_LOOK := Vector3(-2.312, 0.794, 0.0)
+const CAM_P2_LEADER_ABILITY_POS := Vector3(-0.1135, 0.455, 0.0)
+const CAM_P2_LEADER_ABILITY_LOOK := Vector3(2.312, 0.794, 0.0)
+
 const CAM_LOOT_POS := Vector3(-1.05, 0.58, 0.0)
 const CAM_LOOT_LOOK := Vector3(0.25, -0.02, 0.0)
 
@@ -2081,6 +2086,52 @@ func play_hero_card_action(is_player: bool, is_rare: bool = false, is_last_card:
 	return clip_len
 
 
+func play_hero_leader_ability_anim(is_player: bool) -> float:
+	## Plays the hero's Unity LeaderAbility animation (CWPlayCharacterAnimation PlayRare -> CardIdle) with PlayingCard visible.
+	var ap := _p1_anim_player if is_player else _p2_anim_player
+	var info := _p1_char_info if is_player else _p2_char_info
+	if ap == null or info.is_empty():
+		return 0.0
+	var chosen_slot := "anim_play_rare"
+	var rare_clip := str(info.get(chosen_slot, ""))
+	if rare_clip == "" or not ap.has_animation(rare_clip):
+		chosen_slot = "anim_happy" if ap.has_animation(str(info.get("anim_happy", ""))) else "anim_play_card"
+	var clip_name := str(info.get(chosen_slot, ""))
+	var clip_len := 1.5
+	if clip_name != "" and ap.has_animation(clip_name):
+		var res := ap.get_animation(clip_name)
+		if res and res.length > 0.1:
+			clip_len = res.length
+
+	var table_card := _p1_table_card if is_player else _p2_table_card
+	if table_card:
+		table_card.visible = false
+
+	var pc := player_playing_card if is_player else opponent_playing_card
+	if is_player:
+		_p1_play_card_seq += 1
+	else:
+		_p2_play_card_seq += 1
+	var seq := _p1_play_card_seq if is_player else _p2_play_card_seq
+	if pc:
+		pc.visible = true
+		var hide_after := clampf(clip_len * 0.85, 0.80, 1.95)
+		var t_hide := get_tree().create_timer(hide_after)
+		t_hide.timeout.connect(func():
+			if not is_inside_tree():
+				return
+			var cur_seq := _p1_play_card_seq if is_player else _p2_play_card_seq
+			if cur_seq != seq:
+				return
+			var cur_pc := player_playing_card if is_player else opponent_playing_card
+			if cur_pc and is_instance_valid(cur_pc):
+				cur_pc.visible = false
+		)
+
+	play_hero_anim(is_player, chosen_slot, "anim_card_idle", 0.12)
+	return clip_len
+
+
 func _start_face_track(is_player: bool, anim_name: String) -> void:
 	var path := "res://data/character_face_anim/%s.json" % anim_name
 	var tracks: Array[Dictionary] = []
@@ -2280,6 +2331,31 @@ func focus_player_spell(duration: float = 0.40) -> Tween:
 	if opponent_seat:
 		opponent_seat.visible = true
 	return tween_camera(CAM_P1_SPELL_POS, CAM_P1_SPELL_LOOK, duration, 60.0)
+
+
+func focus_leader_ability(is_player: bool, duration: float = 0.30) -> Tween:
+	## Matches Unity BattleScene Pos_P1LeaderAbility / Pos_P2LeaderAbility camera framing (0.3s).
+	_disable_split_duel()
+	if player_seat:
+		player_seat.visible = true
+	if opponent_seat:
+		opponent_seat.visible = true
+	var pos := CAM_P1_LEADER_ABILITY_POS if is_player else CAM_P2_LEADER_ABILITY_POS
+	var look := CAM_P1_LEADER_ABILITY_LOOK if is_player else CAM_P2_LEADER_ABILITY_LOOK
+	return tween_camera(pos, look, duration, 60.0)
+
+
+func focus_leader_ability_target(is_player: bool, lane_idx: int, duration: float = 0.35) -> Tween:
+	## Synchronized board-to-target camera pan matching CWFloopActionManager floopCameraOffsets (-0.65, +1.00 -> target +0.26Y).
+	_disable_split_duel()
+	var anchor := get_lane_anchor(is_player, lane_idx)
+	if anchor == null:
+		return focus_setup_board(duration)
+	var sub := anchor.get_node_or_null("CreatureAnchor") as Node3D
+	var p := sub.global_position if sub else anchor.global_position
+	var cam_off := Vector3(-0.85, 0.96, 0.0) if is_player else Vector3(-0.85, 0.96, 0.0)
+	var look_off := Vector3(0.05, 0.24, 0.0) if is_player else Vector3(-0.05, 0.24, 0.0)
+	return tween_camera(p + cam_off, p + look_off, duration, 60.0)
 
 
 func focus_summon_camera(is_player: bool, lane_idx: int, is_building: bool = false, duration: float = 0.50) -> Tween:

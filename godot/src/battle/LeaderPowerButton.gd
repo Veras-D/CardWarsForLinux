@@ -23,7 +23,9 @@ var is_ready_pulse_active: bool = false
 var _pulse_tween: Tween = null
 
 func _ready() -> void:
+	pivot_offset = size * 0.5
 	if main_button:
+		main_button.pivot_offset = main_button.size * 0.5 if main_button.size.x > 0 else size * 0.5
 		main_button.pressed.connect(_on_button_pressed)
 
 func setup(char_or_leader_id: String, player_owner: bool = true) -> void:
@@ -102,7 +104,7 @@ func _start_ready_pulse() -> void:
 		return
 	is_ready_pulse_active = true
 	if glow_rect:
-		glow_rect.visible = true
+		glow_rect.visible = false
 	_animate_pulse()
 
 func _animate_pulse() -> void:
@@ -110,16 +112,21 @@ func _animate_pulse() -> void:
 		return
 	if _pulse_tween and _pulse_tween.is_valid():
 		_pulse_tween.kill()
-
+	var target: Control = main_button if main_button else self
+	target.pivot_offset = target.size * 0.5
+	target.scale = Vector2.ONE
+	# Matches Unity BattleScene TurnsReady TweenScale: PingPong linear 1.0 <-> 1.20 over 0.6s
 	_pulse_tween = create_tween().set_loops()
-	_pulse_tween.tween_property(glow_rect, "modulate:a", 1.0, 0.6).set_trans(Tween.TRANS_SINE)
-	_pulse_tween.tween_property(glow_rect, "modulate:a", 0.2, 0.6).set_trans(Tween.TRANS_SINE)
+	_pulse_tween.tween_property(target, "scale", Vector2(1.20, 1.20), 0.6).set_trans(Tween.TRANS_LINEAR)
+	_pulse_tween.tween_property(target, "scale", Vector2.ONE, 0.6).set_trans(Tween.TRANS_LINEAR)
 
 func _stop_ready_pulse() -> void:
 	is_ready_pulse_active = false
 	if _pulse_tween and _pulse_tween.is_valid():
 		_pulse_tween.kill()
 		_pulse_tween = null
+	if main_button:
+		main_button.scale = Vector2.ONE
 	if glow_rect:
 		glow_rect.visible = false
 		glow_rect.modulate.a = 0.0

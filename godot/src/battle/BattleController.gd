@@ -976,7 +976,7 @@ func _execute_floop_confirmed(lane: LaneSlot) -> void:
 		return
 	_is_summon_cinematic_active = false
 	if battle_modals:
-		battle_modals.dismiss_inspection(false)
+		battle_modals.dismiss_ability_animated(false)
 	_restore_hud_after_inspect()
 	_sync_floop_buttons_visual_state()
 
@@ -1064,88 +1064,96 @@ func _on_player_leader_power_activated(char_id: String) -> void:
 func _confirm_leader_power(char_id: String) -> void:
 	if GameManager and GameManager.is_network_match and GameManager.network_protocol:
 		GameManager.network_protocol.send_leader_power(char_id)
-	_execute_leader_power(true, char_id)
+	await _execute_leader_power(true, char_id)
 
 func _execute_leader_power(is_player_owner: bool, char_id: String) -> void:
+	## Matches Unity CWTriggerLeaderAbility -> P1/P2LeaderAbility (camera to hero + PlayRare anim + 2s delay)
+	## -> CWFloopActionManager.DoEffect (target camera + stat VFX + 1s delay) -> return to setup.
 	var leader = Database.get_leader(char_id)
-	var script_name = leader.get("script_name", "")
-	var hero_name = leader.get("name", char_id)
-
-	# Audio feedback
-	if ResourceLoader.exists("res://assets/audio/sfx/LeaderPower.wav"):
-		Audio.play_sfx(load("res://assets/audio/sfx/LeaderPower.wav"))
-
-	var lanes = player_lanes if is_player_owner else opponent_lanes
+	var script_name = str(leader.get("script_name", ""))
+	var hero_name = str(leader.get("name", char_id))
+	var hero_char_id := str(leader.get("character_id", char_id))
 	var owner_tag = "YOU" if is_player_owner else GameManager.opponent_hero_name
 
+	_is_summon_cinematic_active = true
 	if is_player_owner:
-		if player_face_rig:
-			player_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
-	else:
-		if opponent_face_rig:
-			opponent_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
+		if footer_bar:
+			footer_bar.visible = false
+	elif battle_modals:
+		var opp_tex := "res://assets/textures/leaders/%s.png" % hero_char_id
+		if not ResourceLoader.exists(opp_tex):
+			opp_tex = "res://assets/textures/leaders/%s.png" % char_id
+		battle_modals.show_ability_banner_only(hero_name, str(leader.get("desc", "Activate Hero Power!")), opp_tex, "Hero Ability")
 
+	# Phase 1: Focus hero across the table + PlayRare animation + trigger SFX & VO
+	if Audio:
+		var sfx_path := "res://assets/audio/sfx/FX_TriggerLeaderAbility.wav"
+		if not ResourceLoader.exists(sfx_path):
+			sfx_path = "res://assets/audio/sfx/LeaderPower.wav"
+		if ResourceLoader.exists(sfx_path):
+			Audio.play_sfx(load(sfx_path), -3.0)
+	if arena_3d:
+		arena_3d.focus_leader_ability(is_player_owner, 0.30)
+		arena_3d.play_hero_leader_ability_anim(is_player_owner)
+	if is_player_owner and player_face_rig:
+		player_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
+	elif not is_player_owner and opponent_face_rig:
+		opponent_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
 	if vo_manager:
 		vo_manager.play_event(hero_name, VOManager.VOEvent.LEADER_ABILITY, is_player_owner)
 
+	await get_tree().create_timer(2.0).timeout
+	if not is_inside_tree():
+		_is_summon_cinematic_active = false
+		return
+
+	# Phase 2: Pan back to affected targets / board, apply effect + 3D stat VFX
+	var lanes = player_lanes if is_player_owner else opponent_lanes
+	var effect_lanes: Array[LaneSlot] = []
+	var fx_name := "FX_Battle_AttackUp"
+	var pending_mp_gain := 0
+	var pending_draw_count := 0
+	var pending_atk_bonus := 0
+	var pending_heal := false
+	var effect_log := ""
+
 	match script_name:
 		"GainActionPointsLeader":
-			var val = int(leader.get("val1", "2"))
-			if val <= 0:
-				val = 2
-			if is_player_owner:
-				player_mp = min(10, player_mp + val)
-				log_message("⚡ %s activated %s's Power: Gained +%d Magic Points!" % [owner_tag, hero_name, val])
-			else:
-				log_message("⚡ %s activated %s's Power: Gained +%d Action Points!" % [owner_tag, hero_name, val])
+			pending_mp_gain = maxi(1, int(leader.get("val1", "2")))
+			effect_log = "⚡ %s activated %s's Power: Gained +%d Magic Points!" % [owner_tag, hero_name, pending_mp_gain]
 		"ATKBonusFactionCreaturesLeader":
-			var faction = leader.get("for_faction", "Corn")
-			var val = int(leader.get("val1", "3"))
-			if val <= 0:
-				val = 3
-			var buffed_count = 0
+			var faction = str(leader.get("for_faction", "Corn"))
+			pending_atk_bonus = maxi(1, int(leader.get("val1", "3")))
 			for lane in lanes:
 				if lane.has_creature:
-					var c_fac = lane.creature_data.get("faction", "")
+					var c_fac = str(lane.creature_data.get("faction", ""))
 					if c_fac.to_lower() == faction.to_lower() or faction == "":
-						lane.modify_atk(val)
-						buffed_count += 1
-			log_message("⚡ %s activated %s's Power: +%d ATK to %d friendly %s creature(s)!" % [owner_tag, hero_name, val, buffed_count, faction])
+						effect_lanes.append(lane)
+			effect_log = "⚡ %s activated %s's Power: +%d ATK to %d friendly %s creature(s)!" % [owner_tag, hero_name, pending_atk_bonus, effect_lanes.size(), faction]
 		"HealAllCreaturesLeader":
-			var healed_count = 0
+			fx_name = "FX_Battle_HealthUp"
+			pending_heal = true
 			for lane in lanes:
 				if lane.has_creature:
-					lane.heal_to_full()
-					healed_count += 1
-			log_message("⚡ %s activated %s's Power: %d friendly creature(s) healed to full DEF!" % [owner_tag, hero_name, healed_count])
+					effect_lanes.append(lane)
+			effect_log = "⚡ %s activated %s's Power: %d friendly creature(s) healed to full DEF!" % [owner_tag, hero_name, effect_lanes.size()]
 		"ATKBonusAllCreaturesLeader":
-			var val = int(leader.get("val1", "2"))
-			if val <= 0:
-				val = 2
-			var buffed_count = 0
+			pending_atk_bonus = maxi(1, int(leader.get("val1", "2")))
 			for lane in lanes:
 				if lane.has_creature:
-					lane.modify_atk(val)
-					buffed_count += 1
-			log_message("⚡ %s activated %s's Power: +%d ATK to %d friendly creature(s)!" % [owner_tag, hero_name, val, buffed_count])
+					effect_lanes.append(lane)
+			effect_log = "⚡ %s activated %s's Power: +%d ATK to %d friendly creature(s)!" % [owner_tag, hero_name, pending_atk_bonus, effect_lanes.size()]
 		"DrawCardsLeader":
-			var count = int(leader.get("val1", "2"))
-			if count <= 0:
-				count = 2
-			if is_player_owner:
-				for _i in range(count):
-					draw_player_card()
-				player_mp = min(10, player_mp + 1)
-				log_message("⚡ %s activated %s's Power: Drew %d card(s) and gained 1 MP!" % [owner_tag, hero_name, count])
-			else:
-				log_message("⚡ %s activated %s's Power: Drew cards!" % [owner_tag, hero_name])
+			pending_draw_count = maxi(1, int(leader.get("val1", "2")))
+			effect_log = "⚡ %s activated %s's Power: Drew %d card(s)!" % [owner_tag, hero_name, pending_draw_count]
 		_:
+			pending_atk_bonus = 1
 			for lane in lanes:
 				if lane.has_creature:
-					lane.modify_atk(1)
-			log_message("⚡ %s activated %s's Leader Power!" % [owner_tag, hero_name])
+					effect_lanes.append(lane)
+			effect_log = "⚡ %s activated %s's Leader Power!" % [owner_tag, hero_name]
 
-	# Reset Cooldown
+	# Reset Cooldown immediately on trigger (Unity GameState.UseLeaderAbility)
 	var base_cooldown = leader.get("cooldown", 3)
 	if is_player_owner:
 		player_leader_cooldown = base_cooldown
@@ -1155,7 +1163,61 @@ func _execute_leader_power(is_player_owner: bool, char_id: String) -> void:
 		opponent_leader_btn.update_cooldown(opponent_leader_cooldown)
 		opponent_leader_btn.trigger_activation_anim()
 
-	_update_ui()
+	if pending_mp_gain > 0:
+		if is_player_owner:
+			player_mp = min(10, player_mp + pending_mp_gain)
+		else:
+			opponent_mp += pending_mp_gain
+	if pending_draw_count > 0:
+		if is_player_owner:
+			for _i in range(pending_draw_count):
+				draw_player_card()
+			player_mp = min(10, player_mp + 1)
+		else:
+			for _i in range(pending_draw_count):
+				_draw_opponent_card()
+
+	# Unity CWFloopActionManager.DoSequenceSpawnCreature: pan camera one-by-one to each affected creature (1.0s each)
+	if not effect_lanes.is_empty():
+		for target_lane in effect_lanes:
+			if not is_inside_tree():
+				_is_summon_cinematic_active = false
+				return
+			if arena_3d:
+				arena_3d.focus_leader_ability_target(is_player_owner, target_lane.lane_index, 0.25)
+			await get_tree().create_timer(0.22).timeout
+			if not is_inside_tree():
+				_is_summon_cinematic_active = false
+				return
+			if pending_atk_bonus > 0:
+				target_lane.modify_atk(pending_atk_bonus)
+			if pending_heal:
+				target_lane.heal_to_full()
+			if arena_3d:
+				arena_3d.play_floop_stat_vfx(is_player_owner, target_lane.lane_index, fx_name)
+			_update_ui()
+			await get_tree().create_timer(0.78).timeout
+	else:
+		if arena_3d:
+			if is_player_owner:
+				arena_3d.focus_setup_board(0.32)
+			else:
+				arena_3d.focus_opponent_setup(0.32)
+		_update_ui()
+		await get_tree().create_timer(0.65).timeout
+
+	log_message(effect_log)
+	await get_tree().create_timer(0.55).timeout
+	if not is_inside_tree():
+		_is_summon_cinematic_active = false
+		return
+
+	_is_summon_cinematic_active = false
+	if battle_modals:
+		battle_modals.dismiss_ability_animated(false)
+	if is_player_owner:
+		_restore_hud_after_inspect()
+		_sync_floop_buttons_visual_state()
 
 func _has_playable_hand_card() -> bool:
 	for c in hand_container.get_children():
@@ -1573,7 +1635,7 @@ func execute_opponent_turn() -> void:
 
 	# If Opponent Leader Ability is ready, trigger it during Action Phase!
 	if opponent_leader_cooldown == 0:
-		_execute_leader_power(false, opponent_leader_id)
+		await _execute_leader_power(false, opponent_leader_id)
 
 	# AI plays affordable cards from its real hand using opponent_mp budget
 	var did_focus_opp := false
@@ -2810,9 +2872,8 @@ func _on_ability_confirmed() -> void:
 		_execute_floop_confirmed(lane)
 	elif mode == "leader" and l_id != "":
 		if battle_modals:
-			battle_modals.dismiss_inspection(false)
-		_restore_hud_after_inspect()
-		_confirm_leader_power(l_id)
+			battle_modals.hide_ability_confirm_bar_only()
+		await _confirm_leader_power(l_id)
 
 
 func _on_ability_cancelled() -> void:
