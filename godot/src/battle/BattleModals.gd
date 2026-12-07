@@ -14,6 +14,7 @@ signal modal_closed
 signal ability_confirmed
 signal ability_cancelled
 signal info_dismissed
+signal loot_collect_tapped
 
 const FONT_MAIN: FontFile = preload("res://assets/fonts/KBPlanetEarth.ttf")
 const CardViewScene: PackedScene = preload("res://scenes/components/CardView.tscn")
@@ -151,6 +152,10 @@ var _ab_tween: Tween = null
 var _ac_tween: Tween = null
 var _ab_closing: bool = false
 var _ac_closing: bool = false
+var _loot_collect_overlay: Control = null
+var _loot_collect_lbl: Label = null
+var _loot_collect_pulse_tw: Tween = null
+var _loot_collect_waiting: bool = false
 
 
 const SFX_UI_SELECT: String = "res://assets/audio/sfx/UI_Select.wav"
@@ -1499,3 +1504,68 @@ func _make_textured_btn(txt: String, tex: Texture2D, min_size: Vector2 = Vector2
 		b.add_theme_stylebox_override("hover", sb)
 		b.add_theme_stylebox_override("pressed", sb)
 	return b
+
+
+func show_loot_collect_banner(visible_flag: bool) -> void:
+	## Matches Unity BattleScene P_6_LootOpen ("tap to collect!" FloopPanel_BG bar across top + full-screen tap catcher).
+	if _loot_collect_overlay == null:
+		_loot_collect_overlay = Control.new()
+		_loot_collect_overlay.name = "LootCollectOverlay"
+		_loot_collect_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_loot_collect_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+		_loot_collect_overlay.visible = false
+		_loot_collect_overlay.gui_input.connect(func(event: InputEvent):
+			if not _loot_collect_waiting:
+				return
+			if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+				_loot_collect_waiting = false
+				loot_collect_tapped.emit()
+		)
+		add_child(_loot_collect_overlay)
+
+		var bar := NinePatchRect.new()
+		bar.name = "LootOpenBG"
+		bar.texture = TEX_FLOOP_BG
+		bar.patch_margin_left = 20
+		bar.patch_margin_top = 16
+		bar.patch_margin_right = 20
+		bar.patch_margin_bottom = 16
+		bar.anchor_left = 0.09
+		bar.anchor_right = 0.91
+		bar.anchor_top = 0.0
+		bar.anchor_bottom = 0.0
+		bar.offset_top = 64.0
+		bar.offset_bottom = 142.0
+		bar.modulate = Color(1.0, 1.0, 1.0, 0.92)
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_loot_collect_overlay.add_child(bar)
+
+		_loot_collect_lbl = Label.new()
+		_loot_collect_lbl.name = "LootOpenLabel"
+		_loot_collect_lbl.text = "tap to collect!"
+		_loot_collect_lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_loot_collect_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_loot_collect_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_loot_collect_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_loot_collect_lbl.add_theme_font_override("font", FONT_MAIN)
+		_loot_collect_lbl.add_theme_font_size_override("font_size", 42)
+		_loot_collect_lbl.add_theme_color_override("font_color", Color.WHITE)
+		_loot_collect_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.95))
+		_loot_collect_lbl.add_theme_constant_override("outline_size", 4)
+		_loot_collect_lbl.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.80))
+		_loot_collect_lbl.add_theme_constant_override("shadow_offset_x", 2)
+		_loot_collect_lbl.add_theme_constant_override("shadow_offset_y", 2)
+		bar.add_child(_loot_collect_lbl)
+
+	if _loot_collect_pulse_tw:
+		_loot_collect_pulse_tw.kill()
+		_loot_collect_pulse_tw = null
+
+	_loot_collect_waiting = visible_flag
+	_loot_collect_overlay.visible = visible_flag
+	_loot_collect_overlay.mouse_filter = Control.MOUSE_FILTER_STOP if visible_flag else Control.MOUSE_FILTER_IGNORE
+	if visible_flag and _loot_collect_lbl:
+		_loot_collect_lbl.modulate.a = 1.0
+		_loot_collect_pulse_tw = create_tween().set_loops()
+		_loot_collect_pulse_tw.tween_property(_loot_collect_lbl, "modulate:a", 0.55, 0.55).set_trans(Tween.TRANS_SINE)
+		_loot_collect_pulse_tw.tween_property(_loot_collect_lbl, "modulate:a", 1.0, 0.55).set_trans(Tween.TRANS_SINE)

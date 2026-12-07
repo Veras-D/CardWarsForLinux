@@ -187,8 +187,12 @@ const FX_FLOOP_SHIELD_TEX: String = "res://assets/textures/battle/FX_DefenseIcon
 const FX_FLOOP_HEART_TEX: String = "res://assets/textures/battle/QuestInfo_Heart.png"
 const FX_FLOOP_SWORD_BROKEN_TEX: String = "res://assets/textures/battle/FX_SwordBrokenIcon_TGA.png"
 const FX_FLOOP_SHIELD_BROKEN_TEX: String = "res://assets/textures/battle/FX_ShieldBrokenIcon_TGA.png"
+const FX_SMOKE_GREY_TEX: String = "res://assets/textures/battle/fx/FX_Smoke_Grey_PNG.png"
+const FX_FLARE1_TEX: String = "res://assets/textures/battle/fx/Flare1_PNG.png"
 const SFX_REZIN_PATH: String = "res://assets/audio/sfx/FX_RezInParticle.wav"
 const SFX_DEREZ_PATH: String = "res://assets/audio/sfx/SFX_Derez.wav"
+const SFX_LOOT_DROP_CHEST_PATH: String = "res://assets/audio/sfx/FX_LootDrop_Chest.wav"
+const SFX_LOOT_CHEST_OPEN_PATH: String = "res://assets/audio/sfx/FX_LootDrop_ChestOpen_LootAfterBattle.wav"
 
 const P1_DUEL_RESET_POS := Vector3(-2.50, 1.10, 0.0)
 const P2_DUEL_RESET_POS := Vector3(2.50, 1.10, 0.0)
@@ -1488,19 +1492,340 @@ func spawn_lane_drop_prop(is_player: bool, lane_idx: int, drop_type: String) -> 
 	if prop == null:
 		return
 	prop.name = "DropProp"
+	prop.position = Vector3.ZERO
 	prop.rotation_degrees = Vector3(0.0, -90.0 if is_player else 90.0, 0.0)
-	if drop_type == "CARD":
-		prop.scale = Vector3(0.75, 0.75, 0.75)
+	# Preserve the GLB *_Root 0.05 world-scale wrapper while zeroing Unity scene offsets baked on its inner prefab child
+	if prop.get_child_count() > 0:
+		var root_wrap := prop.get_child(0) as Node3D
+		if root_wrap and root_wrap.name.ends_with("_Root") and root_wrap.get_child_count() > 0:
+			var inner := root_wrap.get_child(0) as Node3D
+			if inner:
+				inner.position = Vector3.ZERO
+				if drop_type == "CARD":
+					# Unity LootChest_01.prefab lane scale is 0.4875 (vs 0.75 ResultLootChest pedestal)
+					inner.scale = Vector3(0.4875, 0.4875, 0.4875)
+		elif root_wrap:
+			root_wrap.position = Vector3.ZERO
 	drop_holder.add_child(prop)
+	_prepare_drop_prop_visuals(prop, drop_type)
+	if drop_type == "CARD":
+		_spawn_chest_pulsing_fx(drop_holder)
+		if Audio and ResourceLoader.exists(SFX_LOOT_DROP_CHEST_PATH):
+			Audio.play_sfx(load(SFX_LOOT_DROP_CHEST_PATH), -3.0)
 
 	var ap := prop.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if ap:
-		if anim_hint != "" and ap.has_animation(anim_hint):
-			ap.play(anim_hint)
-		elif ap.get_animation_list().size() > 0:
-			ap.play(ap.get_animation_list()[0])
+		var played := false
+		if anim_hint != "":
+			played = _play_ap_clip(ap, anim_hint, false)
+		if not played and ap.get_animation_list().size() > 0:
+			_play_ap_clip(ap, ap.get_animation_list()[0], false)
 		if drop_type == "CARD" and ap.has_animation("LootChest_Idle"):
-			ap.queue("LootChest_Idle")
+			_queue_ap_clip(ap, "LootChest_Idle", true)
+
+	var prop_id := prop.get_instance_id()
+	var holder_id := drop_holder.get_instance_id()
+	if drop_type == "GOLD":
+		# Matches GoldBag.prefab: CWSpawnObject FX_DropDisappear at delay 1.5s, CWDestroyObject at 3.0s
+		var smoke_timer := get_tree().create_timer(1.50)
+		smoke_timer.timeout.connect(func():
+			var p := instance_from_id(prop_id) as Node3D
+			var h := instance_from_id(holder_id) as Node3D
+			if is_instance_valid(p) and is_instance_valid(h) and h.is_inside_tree():
+				_spawn_drop_disappear_smoke(h)
+		)
+		var kill_timer := get_tree().create_timer(3.00)
+		kill_timer.timeout.connect(func():
+			var p := instance_from_id(prop_id) as Node
+			if is_instance_valid(p):
+				p.queue_free()
+		)
+	elif drop_type != "CARD":
+		# Matches P1Tombstone / P2Tombstone.prefab: AnimFadeOut frames 64..94 (2.133s..3.133s), CWDestroyObject at 4.0s
+		var fade_timer := get_tree().create_timer(2.133)
+		fade_timer.timeout.connect(func():
+			var p := instance_from_id(prop_id) as Node3D
+			if is_instance_valid(p) and p.is_inside_tree():
+				_fade_out_drop_prop(p, 1.00)
+		)
+		var kill_timer := get_tree().create_timer(4.00)
+		kill_timer.timeout.connect(func():
+			var p := instance_from_id(prop_id) as Node
+			if is_instance_valid(p):
+				p.queue_free()
+		)
+
+
+func _prepare_drop_prop_visuals(prop: Node3D, drop_type: String = "") -> void:
+	## Restore Unity single-sided CULL_BACK rendering so inverted-hull *_Outline shells
+	## draw a silhouette rim instead of occluding the inner prop mesh (GoldBag, Tombstone, Angel).
+	## Tombstones use TransparencyWithZ (baked PNG alpha <= 204/255).
+	var open_fx := prop.find_child("OpenFX", true, false) as Node3D
+	if open_fx:
+		open_fx.visible = false
+	var use_alpha := (drop_type != "GOLD" and drop_type != "CARD")
+	for child in prop.find_children("*", "MeshInstance3D", true, false):
+		var mi := child as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for surf_idx in range(mi.mesh.get_surface_count()):
+			var base_mat := mi.get_active_material(surf_idx)
+			var dup_mat := (base_mat.duplicate() if base_mat else StandardMaterial3D.new()) as StandardMaterial3D
+			if dup_mat == null:
+				continue
+			dup_mat.cull_mode = BaseMaterial3D.CULL_BACK
+			if use_alpha:
+				dup_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mi.set_surface_override_material(surf_idx, dup_mat)
+
+
+func _spawn_chest_pulsing_fx(holder: Node3D) -> void:
+	## Reproduces Assets/Resources/particles/FX_Battle_LootChest_Pulsing.prefab (FX_Scan + FX_ScanHexOutline, 2s loop).
+	if holder == null:
+		return
+	var fx_root := Node3D.new()
+	fx_root.name = "FX_LootChest_Pulsing"
+	holder.add_child(fx_root)
+	var specs := [
+		{"tex": FX_SCAN_TEX, "size": 0.44, "y": 0.007, "delay": 0.0, "peak_a": 0.65},
+		{"tex": FX_SCAN_HEX_OUTLINE_TEX, "size": 0.48, "y": 0.010, "delay": 0.25, "peak_a": 0.85},
+	]
+	for spec in specs:
+		var tp := str(spec["tex"])
+		if not ResourceLoader.exists(tp):
+			continue
+		var tex := load(tp) as Texture2D
+		if tex == null:
+			continue
+		var mi := MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		var sz := float(spec["size"])
+		pm.size = Vector2(sz, sz)
+		mi.mesh = pm
+		var mat := _make_fx_add_mat(tex, Color(0.85, 0.98, 1.0, 0.0))
+		mi.material_override = mat
+		mi.position = Vector3(0.0, float(spec["y"]), 0.0)
+		mi.scale = Vector3(0.35, 1.0, 0.35)
+		fx_root.add_child(mi)
+		var peak_a := float(spec["peak_a"])
+		var tw := mi.create_tween().set_loops()
+		tw.tween_callback(func():
+			mi.scale = Vector3(0.35, 1.0, 0.35)
+			mat.albedo_color.a = 0.0
+		)
+		if float(spec["delay"]) > 0.0:
+			tw.tween_interval(float(spec["delay"]))
+		tw.tween_property(mat, "albedo_color:a", peak_a, 0.35).set_trans(Tween.TRANS_SINE)
+		tw.parallel().tween_property(mi, "scale", Vector3(1.12, 1.0, 1.12), 1.65).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(mat, "albedo_color:a", 0.0, 0.50).set_trans(Tween.TRANS_SINE)
+		if float(spec["delay"]) < 0.25:
+			tw.tween_interval(0.25)
+
+
+func _fade_out_drop_prop(prop: Node3D, duration: float) -> void:
+	for child in prop.find_children("*", "MeshInstance3D", true, false):
+		var mi := child as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for surf_idx in range(mi.mesh.get_surface_count()):
+			var mat := mi.get_surface_override_material(surf_idx) as StandardMaterial3D
+			if mat == null:
+				var base_mat := mi.get_active_material(surf_idx)
+				mat = (base_mat.duplicate() if base_mat else StandardMaterial3D.new()) as StandardMaterial3D
+				if mat == null:
+					continue
+				mat.cull_mode = BaseMaterial3D.CULL_BACK
+				mi.set_surface_override_material(surf_idx, mat)
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			var tw := prop.create_tween()
+			tw.tween_property(mat, "albedo_color:a", 0.0, duration).set_trans(Tween.TRANS_LINEAR)
+
+
+func _spawn_drop_disappear_smoke(holder: Node3D) -> void:
+	## Reproduces Assets/PrefabInstance/FX_DropDisappear.prefab (FX_Smoke_Grey.mat / FX_Smoke_Grey_PNG.png)
+	## spawned by GoldBag.prefab after 1.5s: billowing cartoon smoke clouds expanding & fading out.
+	if holder == null or not ResourceLoader.exists(FX_SMOKE_GREY_TEX):
+		return
+	var tex := load(FX_SMOKE_GREY_TEX) as Texture2D
+	if tex == null:
+		return
+	var fx_root := Node3D.new()
+	fx_root.name = "FX_DropDisappear"
+	holder.add_child(fx_root)
+
+	var puff_count := 14
+	for i in range(puff_count):
+		var mi := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		var base_sz := randf_range(0.18, 0.29) # Soft low/wide cartoon smoke clouds so GoldBag & coins remain visible through it
+		qm.size = Vector2(base_sz, base_sz)
+		mi.mesh = qm
+
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
+		mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+		mat.billboard_keep_scale = true
+		mat.render_priority = 6
+		mat.albedo_texture = tex
+		mat.albedo_color = Color(0.95, 0.95, 0.97, 0.0)
+		if i % 2 == 1:
+			mat.uv1_scale = Vector3(-1.0, 1.0, 1.0)
+			mat.uv1_offset = Vector3(1.0, 0.0, 0.0)
+		mi.material_override = mat
+
+		var ang := (float(i) / float(puff_count)) * TAU + randf_range(-0.25, 0.25)
+		var start_r := randf_range(0.02, 0.06)
+		var end_r := randf_range(0.16, 0.38)
+		var start_pos := Vector3(cos(ang) * start_r, randf_range(0.04, 0.09), sin(ang) * start_r)
+		var end_pos := Vector3(cos(ang) * end_r, randf_range(0.06, 0.15), sin(ang) * end_r)
+		mi.position = start_pos
+		mi.scale = Vector3(0.45, 0.45, 0.45)
+		fx_root.add_child(mi)
+
+		var delay := randf_range(0.0, 0.08)
+		var life := randf_range(0.50, 0.72)
+		var tw := create_tween()
+		if delay > 0.0:
+			tw.tween_interval(delay)
+		tw.tween_property(mat, "albedo_color:a", 0.46, life * 0.18).set_trans(Tween.TRANS_SINE)
+		tw.parallel().tween_property(mi, "scale", Vector3(1.08, 1.08, 1.08), life * 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(mi, "position", end_pos, life).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		var tw_fade := create_tween()
+		if delay > 0.0:
+			tw_fade.tween_interval(delay + life * 0.35)
+		else:
+			tw_fade.tween_interval(life * 0.35)
+		tw_fade.tween_property(mi, "scale", Vector3(0.28, 0.28, 0.28), life * 0.65).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw_fade.parallel().tween_property(mat, "albedo_color:a", 0.0, life * 0.65).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+
+	var fx_id := fx_root.get_instance_id()
+	var clean_t := get_tree().create_timer(1.10)
+	clean_t.timeout.connect(func():
+		var fx := instance_from_id(fx_id) as Node
+		if is_instance_valid(fx):
+			fx.queue_free()
+	)
+
+
+func focus_loot_chest_lane(lane_idx: int, duration: float = 0.50) -> Tween:
+	## Matches Unity CWLootingSequencer.PlaceCamForLoot (ToLootAfterBattle, offset X=-11*0.05=-0.55, Y=5*0.05=0.25).
+	_disable_split_duel()
+	var li := clampi(lane_idx, 0, 3)
+	var anchor := get_lane_anchor(false, li)
+	var drop_holder := anchor.get_node_or_null("DropAnchor") as Node3D if anchor else null
+	var target_pos := drop_holder.global_position if drop_holder else Vector3(OPPONENT_LANE_X - CREATURE_OFFSET_X, BOARD_SURFACE_Y + 0.026, P2_LANDSCAPE_Z[li])
+	var cam_pos := target_pos + Vector3(-0.55, 0.25, 0.0)
+	var look_pos := target_pos + Vector3(0.0, 0.09, 0.0)
+	return tween_camera(cam_pos, look_pos, duration, 60.0)
+
+
+func play_lane_chest_collect(lane_idx: int) -> void:
+	## Matches Unity CWLootingSequenceTrigger.OnClick() + LootChest_Select (0.833s spin) + OpenFX + audio.
+	if Audio and ResourceLoader.exists(SFX_LOOT_CHEST_OPEN_PATH):
+		Audio.play_sfx(load(SFX_LOOT_CHEST_OPEN_PATH), -2.0)
+
+	var anchor := get_lane_anchor(false, clampi(lane_idx, 0, 3))
+	if anchor == null:
+		return
+	var drop_holder := anchor.get_node_or_null("DropAnchor") as Node3D
+	if drop_holder == null:
+		return
+
+	var prop := drop_holder.get_node_or_null("DropProp") as Node3D
+	if prop:
+		var ap := prop.find_child("AnimationPlayer", true, false) as AnimationPlayer
+		if ap:
+			ap.stop()
+		# Unity LootChest_Select.anim (0.833s): squash -> 360 Y-spin + hop -> shrink out
+		var start_rot_y := prop.rotation_degrees.y
+		var start_scl := prop.scale
+		var ctw := create_tween()
+		ctw.tween_property(prop, "scale", Vector3(start_scl.x * 1.06, start_scl.y * 0.85, start_scl.z * 1.06), 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		ctw.tween_property(prop, "rotation_degrees:y", start_rot_y + 360.0, 0.42).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		ctw.parallel().tween_property(prop, "position:y", 0.09, 0.21).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		ctw.tween_property(prop, "position:y", 0.0, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		ctw.parallel().tween_property(prop, "scale", start_scl * 0.01, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+
+	# Fade out idle pulsing hex cue when player taps to collect
+	var pulsing := drop_holder.get_node_or_null("FX_LootChest_Pulsing") as Node3D
+	if pulsing:
+		var ptw := create_tween()
+		ptw.tween_property(pulsing, "scale", Vector3(0.01, 0.01, 0.01), 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		ptw.tween_callback(pulsing.queue_free)
+
+	# Spawn OpenFX matching LootChest_01.prefab: ONLY FX_CircleSpeedLine + FX_Floop_Step1_RayBeam2 are active
+	# (FX_Floop_Step1_Glow, FX_Floop_Step1_RayBeam, FX_LootChest_Step1_Glitter all have m_IsActive: 0).
+	var fx_root := Node3D.new()
+	fx_root.name = "ChestOpenFX"
+	drop_holder.add_child(fx_root)
+
+	if ResourceLoader.exists(FX_FLOOP_SPEEDLINE_TEX):
+		var stex := load(FX_FLOOP_SPEEDLINE_TEX) as Texture2D
+		if stex:
+			# Unity FX_CircleSpeedLine: lengthInSec=0.5, rateOverTime=6 (3 particles), startLifetime=0.5,
+			# startSize=7..12 * SizeModule(2 * (1->0)) * 0.024375 = 0.34..0.58m shrinking inward,
+			# VelocityModule y=-10 downward, RotationBySpeed +360 deg/s, pure white ColorModule (a: 0->1@0.44->0).
+			var rot_offsets := [10.0, 125.0, 245.0]
+			var sizes := [0.64, 0.68, 0.62]
+			for i in range(3):
+				var sqm := QuadMesh.new()
+				sqm.size = Vector2(sizes[i], sizes[i])
+				var ring := MeshInstance3D.new()
+				ring.mesh = sqm
+				ring.rotation_degrees = Vector3(-90.0, rot_offsets[i], 0.0)
+				ring.position = Vector3(0.0, 0.13, 0.0)
+				ring.scale = Vector3.ONE
+				var rmat := _make_fx_add_mat(stex, Color(1.0, 1.0, 1.0, 0.0))
+				rmat.render_priority = 4
+				ring.material_override = rmat
+				fx_root.add_child(ring)
+				var d := float(i) * 0.167
+				var life := 0.50
+				var r_tw := create_tween()
+				if d > 0.0:
+					r_tw.tween_interval(d)
+				r_tw.set_parallel(true)
+				r_tw.tween_property(ring, "rotation_degrees:y", ring.rotation_degrees.y + 180.0, life)
+				r_tw.tween_property(ring, "position:y", 0.035, life)
+				r_tw.tween_property(ring, "scale", Vector3(0.05, 0.05, 1.0), life).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+				var a_tw := create_tween()
+				if d > 0.0:
+					a_tw.tween_interval(d)
+				a_tw.tween_property(rmat, "albedo_color:a", 0.95, life * 0.44).set_trans(Tween.TRANS_SINE)
+				a_tw.tween_property(rmat, "albedo_color:a", 0.0, life * 0.56).set_trans(Tween.TRANS_SINE)
+
+	if ResourceLoader.exists(FX_FLARE_TEX):
+		var ftex := load(FX_FLARE_TEX) as Texture2D
+		if ftex:
+			# Unity FX_Floop_Step1_RayBeam2: soft vertical white rays above chest (m_IsActive: 1)
+			for i in range(5):
+				var bm := MeshInstance3D.new()
+				var bq := QuadMesh.new()
+				bq.size = Vector2(0.085, 0.42)
+				bm.mesh = bq
+				var bmat := _make_fx_add_mat(ftex, Color(1.0, 1.0, 1.0, 0.0), BaseMaterial3D.BILLBOARD_FIXED_Y)
+				bmat.render_priority = 5
+				bm.material_override = bmat
+				var ang := float(i) * TAU / 5.0
+				bm.position = Vector3(cos(ang) * 0.025, 0.28, sin(ang) * 0.025)
+				fx_root.add_child(bm)
+				var b_tw := create_tween()
+				b_tw.tween_interval(0.075 * float(i))
+				b_tw.tween_property(bmat, "albedo_color:a", 0.34, 0.22).set_trans(Tween.TRANS_SINE)
+				b_tw.parallel().tween_property(bm, "position:y", 0.42, 0.72).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+				b_tw.tween_property(bmat, "albedo_color:a", 0.0, 0.36).set_trans(Tween.TRANS_SINE)
+
+	var holder_id := drop_holder.get_instance_id()
+	var end_t := get_tree().create_timer(1.05)
+	end_t.timeout.connect(func():
+		var h := instance_from_id(holder_id) as Node3D
+		if is_instance_valid(h):
+			_clear_node_children(h)
+	)
 
 
 func get_creature_head_screen_pos(is_player: bool, lane_idx: int, container_size: Vector2) -> Vector2:

@@ -172,6 +172,9 @@ var session_gold: int = 0
 var session_loot_cards: Array[String] = []
 var loot_drops_count: int = 0
 var drop_profile_id: String = "Quest01"
+var _pending_loot_chest_lanes: Array[int] = []
+var _hold_loot_hud: bool = false
+var _is_looting_sequence_active: bool = false
 
 var player_leader_cooldown: int = 0
 var opponent_leader_cooldown: int = 0
@@ -412,6 +415,9 @@ func setup_match() -> void:
 	session_gold = 0
 	session_loot_cards.clear()
 	loot_drops_count = 0
+	_pending_loot_chest_lanes.clear()
+	_hold_loot_hud = false
+	_is_looting_sequence_active = false
 
 	# Reset Match Telemetry
 	match_turn_count = 0
@@ -504,7 +510,7 @@ func setup_match() -> void:
 		draw_player_card()
 
 func is_action_allowed() -> bool:
-	if _is_summon_cinematic_active:
+	if _is_summon_cinematic_active or _is_looting_sequence_active:
 		return false
 	if phase_manager != null and phase_manager.get_current_phase() != BattlePhaseManager.Phase.NONE:
 		return phase_manager.is_action_allowed(0)
@@ -885,9 +891,15 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 	if arena_3d:
 		var t_cam := get_tree().create_timer(0.85)
 		t_cam.timeout.connect(func():
-			if is_inside_tree() and arena_3d and not _is_summon_cinematic_active:
+			if not is_inside_tree() or _is_summon_cinematic_active:
+				return
+			if not _pending_loot_chest_lanes.is_empty():
+				_run_pending_loot_sequence(true)
+			elif arena_3d:
 				arena_3d.focus_setup_board(0.40)
 		)
+	elif not _pending_loot_chest_lanes.is_empty():
+		call_deferred("_run_pending_loot_sequence", true)
 	return true
 
 func _on_floop_requested(lane: LaneSlot) -> void:
@@ -989,8 +1001,11 @@ func _execute_floop_confirmed(lane: LaneSlot) -> void:
 	_is_summon_cinematic_active = false
 	if battle_modals:
 		battle_modals.dismiss_ability_animated(false)
-	_restore_hud_after_inspect()
-	_sync_floop_buttons_visual_state()
+	if not _pending_loot_chest_lanes.is_empty() and not _match_ended and opponent_hp > 0:
+		await _run_pending_loot_sequence(true)
+	else:
+		_restore_hud_after_inspect()
+		_sync_floop_buttons_visual_state()
 
 
 func _play_floop_start_sfx() -> void:
@@ -1249,8 +1264,11 @@ func _execute_leader_power(is_player_owner: bool, char_id: String) -> void:
 	if battle_modals:
 		battle_modals.dismiss_ability_animated(false)
 	if is_player_owner:
-		_restore_hud_after_inspect()
-		_sync_floop_buttons_visual_state()
+		if not _pending_loot_chest_lanes.is_empty() and not _match_ended and opponent_hp > 0:
+			await _run_pending_loot_sequence(true)
+		else:
+			_restore_hud_after_inspect()
+			_sync_floop_buttons_visual_state()
 
 func _has_playable_hand_card() -> bool:
 	for c in hand_container.get_children():
@@ -1409,6 +1427,9 @@ func execute_battle_phase() -> void:
 				_set_battle_phase_hud(false)
 				end_match(true)
 				return
+
+	if not _pending_loot_chest_lanes.is_empty() and not _match_ended and opponent_hp > 0 and player_hp > 0:
+		await _run_pending_loot_sequence(false)
 
 	_set_battle_phase_hud(false)
 	if arena_3d:
@@ -1910,6 +1931,9 @@ func execute_opponent_turn() -> void:
 				end_match(false)
 				return
 
+	if not _pending_loot_chest_lanes.is_empty() and not _match_ended and opponent_hp > 0 and player_hp > 0:
+		await _run_pending_loot_sequence(false)
+
 	_set_battle_phase_hud(false)
 	if arena_3d:
 		arena_3d.focus_setup_board(0.45)
@@ -2079,9 +2103,9 @@ func _on_creature_destroyed(lane: LaneSlot, dead_data: Dictionary) -> void:
 		if drop.type == "CARD" and session_loot_cards.size() >= q_max_drops:
 			drop = {"type": "GOLD", "amount": 25}
 		if drop.type == "CARD":
-			loot_drops_count += 1
 			session_loot_cards.append(str(drop.get("card_id", "")))
-			_spawn_loot_fly_to_counter(false, lane.lane_index, true)
+			_pending_loot_chest_lanes.append(lane.lane_index)
+			_hold_loot_hud = true
 			log_message("🎁 Opponent's %s dropped a Card Chest!" % creature_name)
 		elif drop.type == "GOLD":
 			var gold_amt := int(drop.get("amount", 15))
@@ -3244,3 +3268,95 @@ func _spawn_loot_fly_to_counter(is_player_lane: bool, lane_idx: int, is_chest: b
 	var tw := create_tween()
 	tw.tween_property(icon, "position", target_pos, 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
 	tw.tween_callback(icon.queue_free)
+
+
+func _spawn_hud_chest_glitter() -> void:
+	## Mirrors Unity FX_GUI_ChestGlitter burst over lootCountLabel when a chest finishes opening.
+	var center := Vector2(90.0, size.y - 175.0)
+	if loot_count_label:
+		center = loot_count_label.global_position + loot_count_label.size * 0.5
+	var burst := TextureRect.new()
+	burst.texture = TEX_FX_FLARE
+	burst.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	burst.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	burst.size = Vector2(96.0, 96.0)
+	burst.position = center - burst.size * 0.5
+	burst.pivot_offset = burst.size * 0.5
+	burst.scale = Vector2(0.25, 0.25)
+	burst.modulate = Color(1.0, 0.95, 0.45, 0.95)
+	burst.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	burst.z_index = 95
+	add_child(burst)
+	var tw := burst.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(burst, "scale", Vector2(1.45, 1.45), 0.38).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(burst, "modulate:a", 0.0, 0.48).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.chain().tween_callback(burst.queue_free)
+
+
+func _run_pending_loot_sequence(restore_to_setup: bool = false) -> void:
+	## Mirrors Unity BattleManagerScript -> BattlePhase.LootAfterP1Battle/P2Battle & CWLootingSequencer.PlayLootingSequence():
+	## Runs after P1/P2 combat (or Setup spell/ability kill), pans ToLootAfterBattle per dropped chest lane,
+	## shows "tap to collect!", plays LootChest_Select + OpenFX + audio, then updates HUD count after 1.0s.
+	if _is_looting_sequence_active or _pending_loot_chest_lanes.is_empty():
+		return
+	if _match_ended or player_hp <= 0 or opponent_hp <= 0:
+		_pending_loot_chest_lanes.clear()
+		_hold_loot_hud = false
+		return
+
+	_is_looting_sequence_active = true
+	var prev_header_vis := header_bar.visible if header_bar else true
+	_set_battle_phase_hud(true)
+	if header_bar:
+		header_bar.visible = false
+	if creature_stats_layer:
+		creature_stats_layer.visible = false
+
+	var lanes_queue := _pending_loot_chest_lanes.duplicate()
+	_pending_loot_chest_lanes.clear()
+
+	for lane_idx in lanes_queue:
+		if not is_inside_tree() or _match_ended or player_hp <= 0 or opponent_hp <= 0:
+			break
+		if arena_3d:
+			arena_3d.focus_loot_chest_lane(lane_idx, 0.50)
+			await get_tree().create_timer(0.50).timeout
+		if not is_inside_tree():
+			break
+
+		if battle_modals:
+			battle_modals.show_loot_collect_banner(true)
+			await battle_modals.loot_collect_tapped
+		if not is_inside_tree():
+			break
+
+		if arena_3d:
+			arena_3d.play_lane_chest_collect(lane_idx)
+		await get_tree().create_timer(1.00).timeout
+		if battle_modals:
+			battle_modals.show_loot_collect_banner(false)
+		if not is_inside_tree():
+			break
+
+		loot_drops_count += 1
+		if footer_bar:
+			footer_bar.visible = true
+		_update_ui()
+		_spawn_hud_chest_glitter()
+		await get_tree().create_timer(0.30).timeout
+		if footer_bar:
+			footer_bar.visible = false
+
+	if battle_modals:
+		battle_modals.show_loot_collect_banner(false)
+	_hold_loot_hud = false
+	_is_looting_sequence_active = false
+	if header_bar:
+		header_bar.visible = prev_header_vis
+	if creature_stats_layer:
+		creature_stats_layer.visible = true
+	if restore_to_setup and not _match_ended:
+		_set_battle_phase_hud(false)
+		if arena_3d:
+			arena_3d.focus_setup_board(0.45)
