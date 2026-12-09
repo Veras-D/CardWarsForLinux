@@ -792,13 +792,31 @@ func _on_lane_clicked(lane: LaneSlot) -> void:
 func _run_summon_presentation(is_player: bool, lane_idx: int, card_data: Dictionary, is_building: bool, trigger_building_fx: bool = false, return_to_setup: bool = true) -> void:
 	if arena_3d == null or card_data.is_empty():
 		return
-	var cid := str(card_data.get("id", card_data.get("object_name", "")))
+	var cid := str(card_data.get("id", card_data.get("object_name", card_data.get("name", ""))))
 	var first_time := not _already_summoned_cards.has(cid)
 	if first_time:
 		_already_summoned_cards[cid] = true
 		_is_summon_cinematic_active = true
 		_sync_floop_buttons_visual_state()
+		var prev_footer_vis := footer_bar.visible if footer_bar else true
+		var prev_turn_vis := turn_btn.visible if turn_btn else true
+		if footer_bar:
+			footer_bar.visible = false
+		if turn_btn:
+			turn_btn.visible = false
 		arena_3d.focus_summon_camera(is_player, lane_idx, is_building, 0.50)
+		if battle_modals:
+			var s_atk := -1
+			var s_def := -1
+			if not is_building:
+				var lanes_arr: Array[LaneSlot] = player_lanes if is_player else opponent_lanes
+				if lane_idx >= 0 and lane_idx < lanes_arr.size() and lanes_arr[lane_idx].has_creature:
+					s_atk = lanes_arr[lane_idx].current_atk
+					s_def = lanes_arr[lane_idx].current_def
+				else:
+					s_atk = int(card_data.get("atk", 0))
+					s_def = int(card_data.get("def", 0))
+			battle_modals.show_card_info(card_data, s_atk, s_def, s_def, false, false)
 		var mesh_info: Dictionary = Database.get_entity_mesh_info(card_data) if Database else {}
 		var intro_len := float(mesh_info.get("intro_length", 2.0 if is_building else 1.5))
 		var rez_delay := 0.75 if is_building else 1.0
@@ -807,6 +825,8 @@ func _run_summon_presentation(is_player: bool, lane_idx: int, card_data: Diction
 		if not is_inside_tree():
 			_is_summon_cinematic_active = false
 			return
+		if battle_modals:
+			battle_modals.dismiss_card_info_animated(false)
 		if trigger_building_fx and arena_3d:
 			arena_3d.play_entity_floop(is_player, lane_idx, true)
 		if arena_3d:
@@ -815,6 +835,11 @@ func _run_summon_presentation(is_player: bool, lane_idx: int, card_data: Diction
 			else:
 				arena_3d.focus_opponent_setup(0.40)
 		_is_summon_cinematic_active = false
+		if return_to_setup and not _in_battle_phase_hud and not _is_looting_sequence_active:
+			if footer_bar:
+				footer_bar.visible = prev_footer_vis
+			if turn_btn:
+				turn_btn.visible = prev_turn_vis
 		_sync_floop_buttons_visual_state()
 	elif trigger_building_fx:
 		var t_b := get_tree().create_timer(0.40)
@@ -2930,7 +2955,7 @@ func _on_board_surface_gui_input(event: InputEvent) -> void:
 		if selected_card_view != null:
 			_deselect_card()
 		elif battle_modals and battle_modals.is_inspection_open():
-			battle_modals.dismiss_inspection(true)
+			battle_modals.dismiss_card_info_animated(true)
 		return
 
 	var is_p: bool = bool(pick.get("is_player", true))

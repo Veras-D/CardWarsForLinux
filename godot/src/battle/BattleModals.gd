@@ -31,8 +31,6 @@ const TEX_QUEST_STAR_EMPTY: Texture2D = preload("res://assets/textures/battle/hu
 const TEX_QUEST_COND_BOX: Texture2D = preload("res://assets/textures/battle/hud/QuestCondition_Box.png")
 const TEX_GOLD_PLAQUE: Texture2D = preload("res://assets/textures/battle/hud/GoldPlaque.png")
 const TEX_EMPTY_CARD_SLOT: Texture2D = preload("res://assets/textures/battle/hud/EmptyCardSlot.png")
-const TEX_ATK_ICON: Texture2D = preload("res://assets/textures/battle/hud/Combat_Icon_ATK.png")
-const TEX_DEF_ICON: Texture2D = preload("res://assets/textures/battle/hud/Combat_Icon_DEF.png")
 const TEX_POPUP_BLUE: Texture2D = preload("res://assets/textures/battle/hud/PopUpSprite_2.png")
 const TEX_BTN_GREEN: Texture2D = preload("res://assets/textures/battle/hud/uiButtonGreen.png")
 const TEX_BTN_RED: Texture2D = preload("res://assets/textures/battle/hud/uiButtonRed.png")
@@ -41,23 +39,17 @@ const TEX_FLOOP_INFO: Texture2D = preload("res://assets/textures/battle/hud/Floo
 const TEX_QUEST_FRAME: Texture2D = preload("res://assets/textures/battle/hud/QuestInfo_BG.png")
 const TEX_QUEST_SMALL_FRAME: Texture2D = preload("res://assets/textures/battle/hud/QuestInfo_BG2_Small.png")
 const TEX_FLOOP_COST: Texture2D = preload("res://assets/textures/battle/hud/FloopCostBadge.png")
-const TEX_FRAME_INDENT: Texture2D = preload("res://assets/textures/battle/hud/Frame_Indent.png")
 const TEX_SUMMON_CORN: Texture2D = preload("res://assets/textures/battle/hud/SummonPanelCorn.png")
 const TEX_SUMMON_COTTON: Texture2D = preload("res://assets/textures/battle/hud/SummonPanelCotton.png")
 const TEX_SUMMON_PLAINS: Texture2D = preload("res://assets/textures/battle/hud/SummonPanelPlains.png")
 const TEX_SUMMON_SAND: Texture2D = preload("res://assets/textures/battle/hud/SummonPanelSand.png")
 const TEX_SUMMON_SWAMP: Texture2D = preload("res://assets/textures/battle/hud/SummonPanelSwamp.png")
 const TEX_SUMMON_COLORLESS: Texture2D = preload("res://assets/textures/battle/hud/SummonPanelColorless.png")
-const TEX_ICON_CORN: Texture2D = preload("res://assets/textures/battle/hud/UI_CornIcon.png")
-const TEX_ICON_COTTON: Texture2D = preload("res://assets/textures/battle/hud/UI_CottonIcon.png")
-const TEX_ICON_PLAINS: Texture2D = preload("res://assets/textures/battle/hud/UI_PlainsIcon.png")
-const TEX_ICON_SAND: Texture2D = preload("res://assets/textures/battle/hud/UI_SandIcon.png")
-const TEX_ICON_SWAMP: Texture2D = preload("res://assets/textures/battle/hud/UI_SwampIcon.png")
-const TEX_ICON_COLORLESS: Texture2D = preload("res://assets/textures/battle/hud/UI_ColorlessIcon.png")
 const TEX_TYPE_CREATURE: Texture2D = preload("res://assets/textures/battle/hud/IconCreatures.png")
 const TEX_TYPE_BUILDING: Texture2D = preload("res://assets/textures/battle/hud/IconBuildings.png")
 const TEX_TYPE_SPELL: Texture2D = preload("res://assets/textures/battle/hud/IconSpells.png")
 const TEX_BOOK: Texture2D = preload("res://assets/textures/battle/hud/Book.png")
+const TEX_TEXTBOX_BLUE: Texture2D = preload("res://assets/textures/battle/hud/TextBoxBlue.png")
 
 @onready var dimmer: ColorRect = $Dimmer
 
@@ -118,16 +110,16 @@ var _discard_card_consumed_click: bool = false
 signal battle_banner_finished
 
 var _info_backdrop: Control = null
-var _card_info_bar: PanelContainer = null
+var _card_info_bar: Control = null
+var _ci_bg_patch: NinePatchRect = null
+var _ci_tween: Tween = null
+var _ci_closing: bool = false
 var _ci_title: Label = null
 var _ci_portrait: TextureRect = null
 var _ci_desc: Label = null
-var _ci_atk_row: HBoxContainer = null
 var _ci_atk_lbl: Label = null
 var _ci_type_lbl: Label = null
-var _ci_def_row: HBoxContainer = null
 var _ci_def_lbl: Label = null
-var _ci_faction_icon: TextureRect = null
 var _ci_type_icon: TextureRect = null
 var _ab_bg_tint: NinePatchRect = null
 
@@ -236,7 +228,7 @@ func is_fullscreen_modal_open() -> bool:
 
 
 func is_inspection_open() -> bool:
-	return (_card_info_bar != null and _card_info_bar.visible) or (_ability_confirm_bar != null and _ability_confirm_bar.visible) or (_ability_banner != null and _ability_banner.visible)
+	return (_card_info_bar != null and _card_info_bar.visible and not _ci_closing) or (_ability_confirm_bar != null and _ability_confirm_bar.visible) or (_ability_banner != null and _ability_banner.visible)
 
 
 func _stop_slide_tween() -> void:
@@ -296,6 +288,13 @@ func _stop_inspect_tweens() -> void:
 		_ability_banner.position.y = 4.0
 	if _ability_confirm_bar:
 		_ability_confirm_bar.position.y = _get_confirm_bar_rest_y()
+	if _ci_tween and _ci_tween.is_valid():
+		_ci_tween.kill()
+	_ci_tween = null
+	_ci_closing = false
+	if _card_info_bar:
+		var vp_h: float = maxf(get_viewport_rect().size.y, 720.0)
+		_card_info_bar.position.y = vp_h - 221.0
 
 
 func _animate_ability_banner_in() -> void:
@@ -948,23 +947,18 @@ func open_unused_magic_warning() -> void:
 	_open_slide_modal(magic_warn_modal)
 
 
-func show_card_info(card_data: Dictionary, current_atk: int = -1, current_def: int = -1, max_def: int = -1, is_flooped: bool = false) -> void:
+func show_card_info(card_data: Dictionary, current_atk: int = -1, current_def: int = -1, _max_def: int = -1, _is_flooped: bool = false, allow_dismiss: bool = true) -> void:
 	dismiss_inspection(false)
 	if card_data.is_empty():
 		return
 	var c_type := str(card_data.get("type", "CREATURE"))
 	var c_fac := str(card_data.get("faction", "Universal"))
-	var bar_sb := _card_info_bar.get_theme_stylebox("panel") as StyleBoxTexture
-	if bar_sb:
-		bar_sb.texture = _get_summon_panel_tex(c_fac)
+	if _ci_bg_patch:
+		_ci_bg_patch.texture = _get_summon_panel_tex(c_fac)
 
 	_ci_title.text = str(card_data.get("name", "Card"))
-	var desc_txt := str(card_data.get("desc", ""))
-	var floop_cost := int(card_data.get("floop_cost", 0))
-	if c_type == "CREATURE" and floop_cost > 0 and desc_txt != "":
-		var status := " (Flooped)" if is_flooped else (" (Floop: %d MP)" % floop_cost)
-		desc_txt += status
-	_ci_desc.text = desc_txt if desc_txt != "" else "No ability text."
+	var desc_txt := str(card_data.get("desc", "")).strip_edges()
+	_ci_desc.text = desc_txt
 
 	var tex_path := str(card_data.get("texture_path", ""))
 	if tex_path != "" and ResourceLoader.exists(tex_path):
@@ -972,8 +966,6 @@ func show_card_info(card_data: Dictionary, current_atk: int = -1, current_def: i
 	else:
 		_ci_portrait.texture = null
 
-	if _ci_faction_icon:
-		_ci_faction_icon.texture = _get_faction_icon_tex(c_fac)
 	var type_word := "Building" if c_type == "BUILDING" else ("Spell" if c_type == "SPELL" else "Creature")
 	_ci_type_lbl.text = type_word
 	if _ci_type_icon:
@@ -982,16 +974,60 @@ func show_card_info(card_data: Dictionary, current_atk: int = -1, current_def: i
 	if c_type == "CREATURE":
 		var atk_val := current_atk if current_atk >= 0 else int(card_data.get("atk", 0))
 		var def_val := current_def if current_def >= 0 else int(card_data.get("def", 0))
-		_ci_atk_row.visible = true
-		_ci_def_row.visible = true
+		_ci_atk_lbl.visible = true
+		_ci_def_lbl.visible = true
 		_ci_atk_lbl.text = str(atk_val)
-		_ci_def_lbl.text = "%d/%d" % [def_val, max_def] if (max_def > 0 and def_val != max_def) else str(def_val)
+		_ci_def_lbl.text = str(def_val)
 	else:
-		_ci_atk_row.visible = false
-		_ci_def_row.visible = false
+		_ci_atk_lbl.visible = false
+		_ci_def_lbl.visible = false
 
-	_info_backdrop.visible = true
+	_info_backdrop.visible = allow_dismiss
+	_animate_card_info_in()
+
+
+func _animate_card_info_in() -> void:
+	if _ci_tween and _ci_tween.is_valid():
+		_ci_tween.kill()
+	_ci_closing = false
+	if _card_info_bar == null:
+		return
+	var vp_h: float = maxf(get_viewport_rect().size.y, 720.0)
+	var rest_y := vp_h - 221.0
 	_card_info_bar.visible = true
+	_card_info_bar.position.y = vp_h + 24.0
+	_ci_tween = create_tween()
+	_ci_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_ci_tween.tween_property(_card_info_bar, "position:y", rest_y, 0.28).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_ci_tween.tween_callback(func(): _ci_tween = null)
+
+
+func dismiss_card_info_animated(emit_signal_flag: bool = false) -> void:
+	## Slides Q_1_CreatureInfoPanel smoothly back offscreen (Unity TweenPosition reverse, 0.28s).
+	if _info_backdrop:
+		_info_backdrop.visible = false
+	if _card_info_bar == null or not _card_info_bar.visible:
+		if emit_signal_flag:
+			info_dismissed.emit()
+		return
+	if _ci_closing:
+		return
+	if _ci_tween and _ci_tween.is_valid():
+		_ci_tween.kill()
+	_ci_closing = true
+	var vp_h: float = maxf(get_viewport_rect().size.y, 720.0)
+	_ci_tween = create_tween()
+	_ci_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_ci_tween.tween_property(_card_info_bar, "position:y", vp_h + 24.0, 0.28).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_ci_tween.tween_callback(func():
+		_ci_closing = false
+		_ci_tween = null
+		if _card_info_bar:
+			_card_info_bar.visible = false
+			_card_info_bar.position.y = vp_h - 221.0
+	)
+	if emit_signal_flag:
+		info_dismissed.emit()
 
 
 func _populate_ability_banner(title_text: String, desc_text: String, tex_path: String, subtitle_text: String) -> void:
@@ -1048,16 +1084,6 @@ func _get_summon_panel_tex(fac: String) -> Texture2D:
 		_: return TEX_SUMMON_COLORLESS
 
 
-func _get_faction_icon_tex(fac: String) -> Texture2D:
-	match fac:
-		"Corn": return TEX_ICON_CORN
-		"Cotton", "Nicelands": return TEX_ICON_COTTON
-		"Plain", "Plains", "Blue Plains": return TEX_ICON_PLAINS
-		"Sand", "SandyLands": return TEX_ICON_SAND
-		"Swamp", "Useless Swamp": return TEX_ICON_SWAMP
-		_: return TEX_ICON_COLORLESS
-
-
 func _build_inspection_and_confirm_ui() -> void:
 	_info_backdrop = Control.new()
 	_info_backdrop.name = "InfoBackdrop"
@@ -1071,135 +1097,112 @@ func _build_inspection_and_confirm_ui() -> void:
 			if _ability_confirm_bar.visible:
 				dismiss_inspection(true)
 				ability_cancelled.emit()
+			elif _card_info_bar and _card_info_bar.visible:
+				dismiss_card_info_animated(true)
 			else:
 				dismiss_inspection(true)
 	)
 	add_child(_info_backdrop)
 	move_child(_info_backdrop, 0)
 
-	# 1. Horizontal Card / Building Info Bar (bottom-center, authentic SummonPanel* 9-slice)
-	_card_info_bar = PanelContainer.new()
+	# 1. Horizontal Card / Building Info Bar (Unity Q_1_CreatureInfoPanel: 900x372 scaled ~0.567x -> 510x211 bottom-center)
+	_card_info_bar = Control.new()
 	_card_info_bar.name = "CardInfoBar"
 	_card_info_bar.anchor_left = 0.5
 	_card_info_bar.anchor_right = 0.5
 	_card_info_bar.anchor_top = 1.0
 	_card_info_bar.anchor_bottom = 1.0
-	_card_info_bar.offset_left = -290
-	_card_info_bar.offset_right = 290
-	_card_info_bar.offset_top = -224
-	_card_info_bar.offset_bottom = -12
+	_card_info_bar.offset_left = -255
+	_card_info_bar.offset_right = 255
+	_card_info_bar.offset_top = -221
+	_card_info_bar.offset_bottom = -10
 	_card_info_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	_card_info_bar.visible = false
-
-	var ci_sb := StyleBoxTexture.new()
-	ci_sb.texture = TEX_SUMMON_CORN
-	ci_sb.texture_margin_left = 36
-	ci_sb.texture_margin_top = 44
-	ci_sb.texture_margin_right = 36
-	ci_sb.texture_margin_bottom = 38
-	ci_sb.content_margin_left = 28
-	ci_sb.content_margin_right = 28
-	ci_sb.content_margin_top = 18
-	ci_sb.content_margin_bottom = 24
-	_card_info_bar.add_theme_stylebox_override("panel", ci_sb)
 	add_child(_card_info_bar)
 
-	var ci_vbox := VBoxContainer.new()
-	ci_vbox.add_theme_constant_override("separation", 4)
-	_card_info_bar.add_child(ci_vbox)
+	# SummonPanel*.png (249x224, inner 120/115/120/100) scaled at 0.85x keeps corner faction/ATK/DEF artwork crisp
+	_ci_bg_patch = _make_scaled_ninepatch(TEX_SUMMON_CORN, Vector2(510, 211), 0.85, 120, 115, 100)
+	_card_info_bar.add_child(_ci_bg_patch)
 
-	var ci_top := HBoxContainer.new()
-	ci_vbox.add_child(ci_top)
-	_ci_title = Label.new()
-	_ci_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_ci_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	_ci_title.add_theme_font_override("font", FONT_MAIN)
-	_ci_title.add_theme_font_size_override("font_size", 21)
-	_ci_title.add_theme_color_override("font_color", Color(0.08, 0.08, 0.10))
-	ci_top.add_child(_ci_title)
-
-	_ci_faction_icon = TextureRect.new()
-	_ci_faction_icon.custom_minimum_size = Vector2(36, 36)
-	_ci_faction_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_ci_faction_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	ci_top.add_child(_ci_faction_icon)
-
-	var ci_mid := HBoxContainer.new()
-	ci_mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	ci_mid.add_theme_constant_override("separation", 14)
-	ci_vbox.add_child(ci_mid)
-
-	var port_frame := PanelContainer.new()
-	var p_sb := StyleBoxTexture.new()
-	p_sb.texture = TEX_FRAME_INDENT
-	p_sb.texture_margin_left = 12
-	p_sb.texture_margin_top = 12
-	p_sb.texture_margin_right = 12
-	p_sb.texture_margin_bottom = 12
-	p_sb.content_margin_left = 4
-	p_sb.content_margin_top = 4
-	p_sb.content_margin_right = 4
-	p_sb.content_margin_bottom = 4
-	port_frame.add_theme_stylebox_override("panel", p_sb)
-	port_frame.custom_minimum_size = Vector2(96, 82)
-	ci_mid.add_child(port_frame)
+	var port_border := NinePatchRect.new()
+	port_border.texture = TEX_TEXTBOX_BLUE
+	port_border.modulate = Color.BLACK
+	port_border.patch_margin_left = 12
+	port_border.patch_margin_top = 12
+	port_border.patch_margin_right = 12
+	port_border.patch_margin_bottom = 12
+	port_border.position = Vector2(31, 56)
+	port_border.size = Vector2(91, 91)
+	port_border.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(port_border)
 
 	_ci_portrait = TextureRect.new()
+	_ci_portrait.position = Vector2(34, 59)
+	_ci_portrait.size = Vector2(85, 85)
 	_ci_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_ci_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	port_frame.add_child(_ci_portrait)
+	_ci_portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(_ci_portrait)
+
+	_ci_title = Label.new()
+	_ci_title.position = Vector2(90, 19)
+	_ci_title.size = Vector2(330, 32)
+	_ci_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ci_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_ci_title.add_theme_font_override("font", FONT_MAIN)
+	_ci_title.add_theme_font_size_override("font_size", 27)
+	_ci_title.add_theme_color_override("font_color", Color.BLACK)
+	_ci_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(_ci_title)
 
 	_ci_desc = Label.new()
-	_ci_desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_ci_desc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_ci_desc.position = Vector2(132, 54)
+	_ci_desc.size = Vector2(280, 102)
+	_ci_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_ci_desc.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_ci_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_ci_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_ci_desc.add_theme_font_override("font", FONT_MAIN)
-	_ci_desc.add_theme_font_size_override("font_size", 16)
-	_ci_desc.add_theme_color_override("font_color", Color(0.06, 0.06, 0.08))
-	ci_mid.add_child(_ci_desc)
+	_ci_desc.add_theme_font_size_override("font_size", 20)
+	_ci_desc.add_theme_constant_override("line_spacing", -2)
+	_ci_desc.add_theme_color_override("font_color", Color.BLACK)
+	_ci_desc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(_ci_desc)
 
-	var ci_bot := HBoxContainer.new()
-	ci_vbox.add_child(ci_bot)
-
-	_ci_atk_row = HBoxContainer.new()
-	_ci_atk_row.add_theme_constant_override("separation", 4)
-	_ci_atk_lbl = _make_card_stat_label("3", 20, Color(0.06, 0.06, 0.08))
-	_ci_atk_row.add_child(_ci_atk_lbl)
-	var atk_ic := TextureRect.new()
-	atk_ic.custom_minimum_size = Vector2(22, 22)
-	atk_ic.texture = TEX_ATK_ICON
-	atk_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	atk_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_ci_atk_row.add_child(atk_ic)
-	ci_bot.add_child(_ci_atk_row)
+	_ci_atk_lbl = _make_card_stat_label("3", 21, Color.BLACK)
+	_ci_atk_lbl.position = Vector2(20, 163)
+	_ci_atk_lbl.size = Vector2(30, 28)
+	_ci_atk_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ci_atk_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_ci_atk_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(_ci_atk_lbl)
 
 	var type_wrap := HBoxContainer.new()
-	type_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	type_wrap.position = Vector2(115, 162)
+	type_wrap.size = Vector2(280, 30)
 	type_wrap.alignment = BoxContainer.ALIGNMENT_CENTER
-	type_wrap.add_theme_constant_override("separation", 6)
+	type_wrap.add_theme_constant_override("separation", 8)
+	type_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(type_wrap)
+
 	_ci_type_icon = TextureRect.new()
-	_ci_type_icon.custom_minimum_size = Vector2(26, 22)
+	_ci_type_icon.custom_minimum_size = Vector2(26, 26)
 	_ci_type_icon.texture = TEX_TYPE_CREATURE
 	_ci_type_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_ci_type_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_ci_type_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	type_wrap.add_child(_ci_type_icon)
-	_ci_type_lbl = _make_card_stat_label("Creature", 20, Color(0.06, 0.06, 0.08))
-	type_wrap.add_child(_ci_type_lbl)
-	ci_bot.add_child(type_wrap)
 
-	_ci_def_row = HBoxContainer.new()
-	_ci_def_row.add_theme_constant_override("separation", 4)
-	var def_ic := TextureRect.new()
-	def_ic.custom_minimum_size = Vector2(22, 22)
-	def_ic.texture = TEX_DEF_ICON
-	def_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	def_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_ci_def_row.add_child(def_ic)
-	_ci_def_lbl = _make_card_stat_label("3", 20, Color(0.06, 0.06, 0.08))
-	_ci_def_row.add_child(_ci_def_lbl)
-	ci_bot.add_child(_ci_def_row)
+	_ci_type_lbl = _make_card_stat_label("Creature", 26, Color.BLACK)
+	_ci_type_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	type_wrap.add_child(_ci_type_lbl)
+
+	_ci_def_lbl = _make_card_stat_label("3", 21, Color.BLACK)
+	_ci_def_lbl.position = Vector2(458, 163)
+	_ci_def_lbl.size = Vector2(32, 28)
+	_ci_def_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ci_def_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_ci_def_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_card_info_bar.add_child(_ci_def_lbl)
 
 	# 2. Top-center green Floop / Ability Info Banner (Unity Q_3_FloopDescription: crisp 0.5x QuestInfo_BG frame over mint strips)
 	_ability_banner = Control.new()
