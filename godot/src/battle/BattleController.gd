@@ -39,6 +39,11 @@ const SFX_DAMAGE_BURST_PATH := "res://assets/audio/sfx/SFX_DamageBurst.wav"
 const SFX_BATTLE_DAMAGE_HIT_PATH := "res://assets/audio/sfx/FX_BattleRing_Damage_Hit.wav"
 const SFX_BATTLE_DAMAGE_CRIT_PATH := "res://assets/audio/sfx/FX_BattleRing_Damage_Crit.wav"
 const SFX_BATTLE_DAMAGE_BLOCK_PATH := "res://assets/audio/sfx/FX_BattleRing_Damage_Block.wav"
+const SFX_CARD_PICK_PATH := "res://assets/audio/sfx/Card_Pick.wav"
+const SFX_CARD_DRAG_PATH := "res://assets/audio/sfx/Card_Double_Click.wav"
+const SFX_CARD_HIGHLIGHT_PATH := "res://assets/audio/sfx/SFX_HighlightLand.wav"
+const SFX_CARD_WRONG_LANE_PATH := "res://assets/audio/sfx/WrongLane.wav"
+const SFX_CARD_PLACE_PATH := "res://assets/audio/sfx/CardMove.wav"
 
 @onready var opponent_hp_damage_bar: ProgressBar = $Header/OpponentInfo/HBox/StatsCol/HpDamageBar
 @onready var opponent_hp_bar: ProgressBar = $Header/OpponentInfo/HBox/StatsCol/HpBar
@@ -162,6 +167,13 @@ var opponent_draw_pile: Array[String] = []
 var player_discard_pile: Array[String] = []
 var opponent_discard_pile: Array[String] = []
 var selected_card_view: CardView = null
+var _dragging_card_view: CardView = null
+var _is_dragging_card: bool = false
+var _drag_start_pos: Vector2 = Vector2.ZERO
+var _drag_ghost_2d: CardView = null
+var _drag_hover_state: Array = [false, false, -2] # [over_board, is_player, lane_idx]
+var _pick_sfx_played_on_press: bool = false
+var _sfx_cache: Dictionary = {}
 
 var player_lanes: Array[LaneSlot] = []
 var opponent_lanes: Array[LaneSlot] = []
@@ -519,6 +531,12 @@ func is_action_allowed() -> bool:
 func start_player_turn() -> void:
 	is_player_turn = true
 	match_turn_count += 1
+	_set_battle_phase_hud(false)
+	if footer_bar:
+		footer_bar.visible = true
+	if turn_btn:
+		turn_btn.visible = true
+		turn_btn.disabled = false
 	if phase_manager != null:
 		if phase_manager.get_current_phase() == BattlePhaseManager.Phase.NONE:
 			phase_manager.start_battle(0)
@@ -562,7 +580,7 @@ func add_card_to_hand(card_data: Dictionary) -> void:
 	var card_scene = preload("res://scenes/components/CardView.tscn").instantiate()
 	hand_container.add_child(card_scene)
 	card_scene.render_card(card_data)
-	card_scene.card_clicked.connect(_on_hand_card_clicked)
+	card_scene.card_pressed.connect(_on_hand_card_pressed)
 	_layout_hand_cards()
 
 
@@ -614,7 +632,280 @@ func draw_player_card() -> void:
 	var card_data = Database.get_card(card_id)
 	add_card_to_hand(card_data)
 
-func _on_hand_card_clicked(card_view: CardView) -> void:
+func _load_sfx(path: String) -> AudioStream:
+	if _sfx_cache.has(path):
+		return _sfx_cache[path] as AudioStream
+	var stream: AudioStream = null
+	if ResourceLoader.exists(path):
+		stream = load(path) as AudioStream
+	elif path.ends_with(".wav") and FileAccess.file_exists(path):
+		stream = AudioStreamWAV.load_from_file(path)
+	_sfx_cache[path] = stream
+	return stream
+
+
+func _play_card_pick_sfx() -> void:
+	var s := _load_sfx(SFX_CARD_PICK_PATH)
+	if Audio and s:
+		Audio.play_sfx(s, -4.0)
+
+
+func _play_card_drag_sfx() -> void:
+	var s := _load_sfx(SFX_CARD_DRAG_PATH)
+	if Audio and s:
+		Audio.play_sfx(s, -4.0)
+
+
+func _play_highlight_land_sfx() -> void:
+	var s := _load_sfx(SFX_CARD_HIGHLIGHT_PATH)
+	if Audio and s:
+		Audio.play_sfx(s, -7.0)
+
+
+func _play_wrong_lane_sfx() -> void:
+	var s := _load_sfx(SFX_CARD_WRONG_LANE_PATH)
+	if Audio and s:
+		Audio.play_sfx(s, -2.0)
+
+
+func _play_card_place_sfx() -> void:
+	var s := _load_sfx(SFX_CARD_PLACE_PATH)
+	if Audio and s:
+		Audio.play_sfx(s, -4.0)
+
+
+func _get_card_highlight_color(card_data: Dictionary, lane: LaneSlot) -> Color:
+	var faction := str(card_data.get("faction", "Universal")).strip_edges()
+	if faction == "" or faction == "Universal" or faction == "Colorless":
+		if lane:
+			return CardView.FACTION_COLORS.get(lane.landscape, Color(1.0, 0.94, 0.35))
+		return Color(1.0, 0.94, 0.35)
+	return CardView.FACTION_COLORS.get(faction, Color(1.0, 0.94, 0.35))
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_MOUSE_EXIT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if _dragging_card_view != null or _is_dragging_card:
+			_cleanup_drag_visuals()
+
+
+func _on_hand_card_pressed(card_view: CardView) -> void:
+	if _dragging_card_view != null:
+		return
+	if not is_action_allowed() or _in_battle_phase_hud or _is_summon_cinematic_active:
+		return
+	if battle_modals and (battle_modals.is_any_modal_open() or battle_modals.is_inspection_open()):
+		return
+	if card_view == null or not is_instance_valid(card_view):
+		return
+	_dragging_card_view = card_view
+	_drag_start_pos = get_local_mouse_position()
+	_is_dragging_card = false
+	_drag_hover_state = [false, false, -2]
+	_pick_sfx_played_on_press = (card_view != selected_card_view)
+	if _pick_sfx_played_on_press:
+		_play_card_pick_sfx()
+
+
+func _input(event: InputEvent) -> void:
+	if _dragging_card_view != null and is_instance_valid(_dragging_card_view):
+		if event is InputEventMouseMotion:
+			var mpos := get_local_mouse_position()
+			if not _is_dragging_card and mpos.distance_to(_drag_start_pos) > 8.0:
+				_begin_card_drag()
+			if _is_dragging_card:
+				_update_card_drag(mpos)
+		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+			_cleanup_drag_visuals()
+			get_viewport().set_input_as_handled()
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			var mpos := get_local_mouse_position()
+			var card_view := _dragging_card_view
+			var was_dragging := _is_dragging_card
+			var played_pick_on_press := _pick_sfx_played_on_press
+			_cleanup_drag_visuals()
+			if was_dragging:
+				get_viewport().set_input_as_handled()
+				_finish_card_drag(card_view, mpos)
+			else:
+				_on_hand_card_clicked(card_view, not played_pick_on_press)
+		return
+
+	if selected_card_view != null and is_instance_valid(selected_card_view) and event is InputEventMouseMotion:
+		if is_action_allowed() and not _in_battle_phase_hud and not _is_summon_cinematic_active:
+			var mpos := get_local_mouse_position()
+			var over_board := _is_drag_above_tray(mpos)
+			var pick := {"valid": false}
+			if over_board and arena_3d and board_click_surface:
+				pick = arena_3d.pick_board_lane_for_drag(mpos - board_click_surface.position, board_click_surface.size)
+			_update_drag_lane_highlights(over_board, pick, selected_card_view.card_data, false)
+
+
+func _begin_card_drag() -> void:
+	if _dragging_card_view == null or not is_instance_valid(_dragging_card_view):
+		return
+	_clear_selected_card_only()
+	_is_dragging_card = true
+	_play_card_drag_sfx()
+	_dragging_card_view.visible = false
+	_drag_ghost_2d = preload("res://scenes/components/CardView.tscn").instantiate() as CardView
+	_drag_ghost_2d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_ghost_2d.z_index = 60
+	_drag_ghost_2d.scale = Vector2(1.10, 1.10)
+	_drag_ghost_2d.pivot_offset = Vector2(65.0, 92.0)
+	add_child(_drag_ghost_2d)
+	_drag_ghost_2d.render_card(_dragging_card_view.card_data)
+	_update_card_drag(get_local_mouse_position())
+
+
+func _is_drag_above_tray(mpos: Vector2) -> bool:
+	var tray_top := size.y * 0.68 if size.y > 0.0 else get_viewport().get_visible_rect().size.y * 0.68
+	if hand_container:
+		tray_top = hand_container.global_position.y - 12.0
+	return mpos.y < tray_top
+
+
+func _update_card_drag(mpos: Vector2) -> void:
+	if _dragging_card_view == null or not is_instance_valid(_dragging_card_view):
+		return
+	var card_data := _dragging_card_view.card_data
+	var card_type := str(card_data.get("type", "CREATURE"))
+	var over_board := _is_drag_above_tray(mpos)
+	var pick := {"valid": false}
+	if over_board and arena_3d and board_click_surface:
+		var board_pos := mpos - board_click_surface.position
+		pick = arena_3d.pick_board_lane_for_drag(board_pos, board_click_surface.size)
+
+	if over_board and card_type != "SPELL" and bool(pick.get("valid", false)):
+		if _drag_ghost_2d:
+			_drag_ghost_2d.visible = false
+		arena_3d.show_drag_card(card_data, pick["world_pos"])
+	else:
+		if arena_3d:
+			arena_3d.hide_drag_card()
+		if _drag_ghost_2d:
+			_drag_ghost_2d.visible = true
+			_drag_ghost_2d.position = mpos - Vector2(65.0, 92.0)
+			var target_s := Vector2(0.88, 0.88) if over_board else Vector2(1.10, 1.10)
+			_drag_ghost_2d.scale = _drag_ghost_2d.scale.lerp(target_s, 0.45)
+
+	_update_drag_lane_highlights(over_board, pick, card_data, true)
+
+
+func _update_drag_lane_highlights(over_board: bool, pick: Dictionary, card_data: Dictionary, play_hover_sfx: bool = true) -> void:
+	var is_p := bool(pick.get("is_player", true))
+	var lane_idx := int(pick.get("lane_idx", -1)) if bool(pick.get("valid", false)) else -1
+	var state_now := [over_board, is_p, lane_idx]
+	if state_now == _drag_hover_state:
+		return
+	_drag_hover_state = state_now
+
+	for lane in player_lanes:
+		lane.set_highlight(false)
+	for lane in opponent_lanes:
+		lane.set_highlight(false)
+	if arena_3d:
+		arena_3d.clear_all_highlights()
+
+	if not over_board:
+		return
+
+	var card_type := str(card_data.get("type", "CREATURE"))
+	var cost := int(card_data.get("cost", 0))
+	var invalid_col := Color(0.95, 0.06, 0.06, 0.55)
+
+	if card_type == "SPELL":
+		if spell_resolver and spell_resolver.is_targeted(card_data):
+			if lane_idx >= 0 and lane_idx < 4:
+				var valid_targets = spell_resolver.get_valid_lane_targets(card_data, true)
+				var lane_obj: LaneSlot = player_lanes[lane_idx] if is_p else opponent_lanes[lane_idx]
+				var ok := (player_mp >= cost) and (lane_obj in valid_targets)
+				var hcol := _get_card_highlight_color(card_data, lane_obj) if ok else invalid_col
+				lane_obj.set_highlight(true, ok)
+				if arena_3d:
+					arena_3d.set_lane_highlight(is_p, lane_idx, true, hcol)
+				if play_hover_sfx:
+					_play_highlight_land_sfx()
+		else:
+			var cast_ok := (player_mp >= cost) and (spell_resolver == null or bool(spell_resolver.can_cast(card_data, player_mp, true).get("allowed", true)))
+			for lane in player_lanes:
+				var hcol := _get_card_highlight_color(card_data, lane) if cast_ok else invalid_col
+				lane.set_highlight(true, cast_ok)
+				if arena_3d:
+					arena_3d.set_lane_highlight(true, lane.lane_index, true, hcol)
+			if play_hover_sfx:
+				_play_highlight_land_sfx()
+	elif lane_idx >= 0 and lane_idx < 4:
+		if is_p:
+			var lane_obj := player_lanes[lane_idx]
+			var check := lane_obj.can_accept_building(card_data) if card_type == "BUILDING" else lane_obj.can_accept_creature(card_data)
+			var ok := (player_mp >= cost) and bool(check.get("allowed", false))
+			var hcol := _get_card_highlight_color(card_data, lane_obj) if ok else invalid_col
+			lane_obj.set_highlight(true, ok)
+			if arena_3d:
+				arena_3d.set_lane_highlight(true, lane_idx, true, hcol)
+		else:
+			var opp_lane := opponent_lanes[lane_idx]
+			opp_lane.set_highlight(true, false)
+			if arena_3d:
+				arena_3d.set_lane_highlight(false, lane_idx, true, invalid_col)
+		if play_hover_sfx:
+			_play_highlight_land_sfx()
+
+
+func _cleanup_drag_visuals() -> void:
+	if _dragging_card_view and is_instance_valid(_dragging_card_view):
+		_dragging_card_view.visible = true
+	_dragging_card_view = null
+	_is_dragging_card = false
+	_pick_sfx_played_on_press = false
+	_drag_hover_state = [false, false, -2]
+	if _drag_ghost_2d and is_instance_valid(_drag_ghost_2d):
+		_drag_ghost_2d.queue_free()
+	_drag_ghost_2d = null
+	if arena_3d:
+		arena_3d.hide_drag_card()
+		arena_3d.clear_all_highlights()
+	for lane in player_lanes:
+		lane.set_highlight(false)
+	for lane in opponent_lanes:
+		lane.set_highlight(false)
+
+
+func _finish_card_drag(card_view: CardView, mpos: Vector2) -> void:
+	if card_view == null or not is_instance_valid(card_view) or not is_action_allowed():
+		return
+	var card_data := card_view.card_data
+	var card_type := str(card_data.get("type", "CREATURE"))
+	var over_board := _is_drag_above_tray(mpos)
+
+	if not over_board:
+		_select_card(card_view, false)
+		return
+
+	if card_type == "SPELL" and (spell_resolver == null or not spell_resolver.is_targeted(card_data)):
+		selected_card_view = card_view
+		var cast_ok := _cast_selected_spell_on_lane(null)
+		if not cast_ok:
+			_deselect_card()
+		return
+
+	var board_pos := (mpos - board_click_surface.position) if board_click_surface else mpos
+	var pick := arena_3d.pick_board_lane_for_drag(board_pos, board_click_surface.size) if (arena_3d and board_click_surface) else {"valid": false}
+	if not bool(pick.get("valid", false)):
+		_select_card(card_view, false)
+		return
+
+	var is_p := bool(pick.get("is_player", true))
+	var lane_idx := int(pick.get("lane_idx", 0))
+	var target_lane := player_lanes[lane_idx] if is_p else opponent_lanes[lane_idx]
+	selected_card_view = card_view
+	var played := await _on_lane_clicked(target_lane)
+	if not played:
+		_deselect_card()
+
+
+func _on_hand_card_clicked(card_view: CardView, play_select_sound: bool = true) -> void:
 	if not is_action_allowed():
 		return
 	if selected_card_view == card_view:
@@ -624,59 +915,31 @@ func _on_hand_card_clicked(card_view: CardView) -> void:
 		else:
 			_deselect_card()
 	else:
-		_select_card(card_view)
+		_select_card(card_view, play_select_sound)
 
-func _select_card(card_view: CardView) -> void:
+func _select_card(card_view: CardView, play_sound: bool = true) -> void:
 	_deselect_card()
-	if ResourceLoader.exists("res://assets/audio/sfx/Click.wav"):
-		Audio.play_sfx_with_variation(load("res://assets/audio/sfx/Click.wav"), -6.0, 0.08)
+	if play_sound:
+		_play_card_pick_sfx()
 	selected_card_view = card_view
-	selected_card_view.modulate = Color(1.2, 1.2, 0.8, 1.0)
+	selected_card_view.modulate = Color(1.16, 1.16, 0.90, 1.0)
 	_layout_hand_cards()
 	var card_data = selected_card_view.card_data
 	var card_name = card_data.get("name", "Card")
 	var cost = card_data.get("cost", 0)
 	var faction = card_data.get("faction", "")
 	var card_type = card_data.get("type", "CREATURE")
-
 	if card_type == "SPELL":
 		if spell_resolver and spell_resolver.is_targeted(card_data):
-			log_message("Selected %s (Spell, Cost: %d MP). Click a valid target lane to cast." % [card_name, cost])
-			var valid_targets = spell_resolver.get_valid_lane_targets(card_data, true)
-			for lane in player_lanes:
-				var ok: bool = lane in valid_targets
-				lane.set_highlight(ok, ok)
-				if arena_3d:
-					arena_3d.set_lane_highlight(true, lane.lane_index, ok)
-			for lane in opponent_lanes:
-				var ok_o: bool = lane in valid_targets
-				lane.set_highlight(ok_o, ok_o)
-				if arena_3d:
-					arena_3d.set_lane_highlight(false, lane.lane_index, ok_o)
+			log_message("Selected %s (Spell, Cost: %d MP). Drag or click a valid lane to cast." % [card_name, cost])
 		else:
-			log_message("Selected %s (Spell, Cost: %d MP). Click again or click any lane to cast." % [card_name, cost])
-			for lane in player_lanes:
-				lane.set_highlight(true, true)
-				if arena_3d:
-					arena_3d.set_lane_highlight(true, lane.lane_index, true)
+			log_message("Selected %s (Spell, Cost: %d MP). Drag onto board or click again to cast." % [card_name, cost])
 	elif card_type == "BUILDING":
-		log_message("Selected %s (Building, Cost: %d MP). Click an empty building slot to construct." % [card_name, cost])
-		for lane in player_lanes:
-			var check = lane.can_accept_building(card_data)
-			lane.set_highlight(check.allowed, check.allowed)
-			if arena_3d:
-				arena_3d.set_lane_highlight(true, lane.lane_index, check.allowed)
+		log_message("Selected %s (Building, Cost: %d MP). Drag or click a valid lane to build." % [card_name, cost])
 	else:
-		log_message("Selected %s (%s, Cost: %d MP). Click an empty lane to summon." % [card_name, faction, cost])
-		for lane in player_lanes:
-			if not lane.has_creature:
-				var check = lane.can_accept_creature(card_data)
-				lane.set_highlight(true, check.allowed)
-				if arena_3d:
-					var hcol := Color(0.98, 0.88, 0.15, 0.50) if check.allowed else Color(0.88, 0.20, 0.20, 0.42)
-					arena_3d.set_lane_highlight(true, lane.lane_index, true, hcol)
+		log_message("Selected %s (%s, Cost: %d MP). Drag or click a matching lane to summon." % [card_name, faction, cost])
 
-func _deselect_card() -> void:
+func _clear_selected_card_only() -> void:
 	if selected_card_view:
 		selected_card_view.modulate = Color.WHITE
 		selected_card_view = null
@@ -688,30 +951,37 @@ func _deselect_card() -> void:
 	if arena_3d:
 		arena_3d.clear_all_highlights()
 
-func _on_lane_clicked(lane: LaneSlot) -> void:
+
+func _deselect_card() -> void:
+	_cleanup_drag_visuals()
+	_clear_selected_card_only()
+
+func _on_lane_clicked(lane: LaneSlot) -> bool:
 	if not is_action_allowed() or selected_card_view == null:
-		return
+		return false
 
 	var card_data = selected_card_view.card_data
 	var card_type = card_data.get("type", "CREATURE")
 
 	if card_type == "SPELL":
-		_cast_selected_spell_on_lane(lane)
-		return
+		return _cast_selected_spell_on_lane(lane)
 
 	if card_type == "BUILDING":
 		if not lane.is_player:
-			return
+			_play_wrong_lane_sfx()
+			return false
 		var cost = card_data.get("cost", 1)
 		if player_mp < cost:
 			lane.flash_invalid()
+			_play_wrong_lane_sfx()
 			log_message("❌ Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, player_mp])
-			return
+			return false
 		var check = lane.can_accept_building(card_data)
 		if not check.allowed:
 			lane.flash_invalid()
+			_play_wrong_lane_sfx()
 			log_message("❌ Cannot build: " + check.reason)
-			return
+			return false
 
 		# Construct building
 		player_mp -= cost
@@ -735,28 +1005,30 @@ func _on_lane_clicked(lane: LaneSlot) -> void:
 		if vo_manager:
 			vo_manager.play_event(GameManager.player_hero_name, VOManager.VOEvent.PLAY_BUILDING, true)
 
-		if ResourceLoader.exists("res://assets/audio/sfx/Click.wav"):
-			Audio.play_sfx_with_variation(load("res://assets/audio/sfx/Click.wav"), -4.0, 0.05)
+		_play_card_place_sfx()
 
 		_consume_selected_hand_card()
 		_update_ui()
 		await _run_summon_presentation(true, lane.lane_index, card_data, true, lane.has_creature)
-		return
+		return true
 
 	if not lane.is_player:
-		return
+		_play_wrong_lane_sfx()
+		return false
 
 	var cost = card_data.get("cost", 1)
 	if player_mp < cost:
 		lane.flash_invalid()
+		_play_wrong_lane_sfx()
 		log_message("❌ Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, player_mp])
-		return
+		return false
 
 	var check = lane.can_accept_creature(card_data)
 	if not check.allowed:
 		lane.flash_invalid()
+		_play_wrong_lane_sfx()
 		log_message("❌ Cannot summon: " + check.reason)
-		return
+		return false
 
 	# Summon creature onto valid lane
 	player_mp -= cost
@@ -779,6 +1051,7 @@ func _on_lane_clicked(lane: LaneSlot) -> void:
 		player_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
 	if vo_manager:
 		vo_manager.play_event(GameManager.player_hero_name, VOManager.VOEvent.PLAY_CREATURE, true)
+	_play_card_place_sfx()
 
 	if ability_system:
 		ability_system.dispatch_trigger(AbilitySystem.Trigger.ON_SUMMON, lane)
@@ -787,6 +1060,7 @@ func _on_lane_clicked(lane: LaneSlot) -> void:
 	_consume_selected_hand_card()
 	_update_ui()
 	await _run_summon_presentation(true, lane.lane_index, card_data, false, lane.has_building)
+	return true
 
 
 func _run_summon_presentation(is_player: bool, lane_idx: int, card_data: Dictionary, is_building: bool, trigger_building_fx: bool = false, return_to_setup: bool = true) -> void:
@@ -835,7 +1109,7 @@ func _run_summon_presentation(is_player: bool, lane_idx: int, card_data: Diction
 			else:
 				arena_3d.focus_opponent_setup(0.40)
 		_is_summon_cinematic_active = false
-		if return_to_setup and not _in_battle_phase_hud and not _is_looting_sequence_active:
+		if not _in_battle_phase_hud and not _is_looting_sequence_active:
 			if footer_bar:
 				footer_bar.visible = prev_footer_vis
 			if turn_btn:
@@ -858,6 +1132,7 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 	if player_mp < cost:
 		if target_lane:
 			target_lane.flash_invalid()
+		_play_wrong_lane_sfx()
 		log_message("❌ Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, player_mp])
 		return false
 
@@ -867,6 +1142,7 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 			if target_lane == null or not (target_lane in valid_targets):
 				if target_lane:
 					target_lane.flash_invalid()
+				_play_wrong_lane_sfx()
 				log_message("❌ Invalid target for %s!" % card_data.get("name", "Spell"))
 				return false
 		else:
@@ -874,6 +1150,7 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 			if not cast_check.get("allowed", true):
 				if target_lane:
 					target_lane.flash_invalid()
+				_play_wrong_lane_sfx()
 				log_message("❌ " + str(cast_check.get("reason", "Cannot cast %s!" % card_data.get("name", "Spell"))))
 				return false
 
@@ -1311,6 +1588,7 @@ func _on_turn_button_pressed() -> void:
 	execute_battle_phase()
 
 func execute_battle_phase() -> void:
+	_deselect_card()
 	is_player_turn = false
 	turn_btn.disabled = true
 	_pending_confirm_mode = ""

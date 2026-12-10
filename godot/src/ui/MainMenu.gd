@@ -16,6 +16,10 @@ var _press_select_sfx_played: bool = false
 var _start_dismissing: bool = false
 var _start_prompt_tween: Tween = null
 var _start_pulse_tween: Tween = null
+var _bottom_dock_tween: Tween = null
+var _button_tweens: Dictionary = {}
+var _button_pressed: Dictionary = {}
+var _button_reactions: Dictionary = {}
 
 # 3D Treehouse & UI Nodes
 @onready var viewport_container: SubViewportContainer = $ViewportContainer
@@ -116,6 +120,10 @@ func _ready() -> void:
 		Audio.play_bgm(BGM_TREEHOUSE)
 	
 	# Connect Dock Buttons
+	for btn in [quit_btn, battle_btn, settings_btn, dungeons_btn, deck_btn, store_btn, chests_btn, versus_shortcut_btn, lan_shortcut_btn]:
+		_attach_button_reaction(btn)
+	for btn in [quest_back_btn, store_back_btn, chests_back_btn, dungeons_back_btn, deck_back_btn, quit_confirm_btn, quit_cancel_btn, close_compendium_btn, choice_builder_btn, choice_compendium_btn, choice_cancel_btn]:
+		_attach_button_reaction(btn)
 	if quit_btn:
 		quit_btn.pressed.connect(_show_quit_modal)
 	if battle_btn:
@@ -654,6 +662,106 @@ func _input(event: InputEvent) -> void:
 		elif quit_modal and quit_modal.visible:
 			quit_modal.visible = false
 
+func _attach_button_reaction(btn: BaseButton) -> void:
+	if not btn:
+		return
+	var bid := btn.get_instance_id()
+	if _button_reactions.has(bid):
+		return
+	_button_reactions[bid] = true
+	btn.pivot_offset = btn.size * 0.5
+	btn.resized.connect(func():
+		btn.pivot_offset = btn.size * 0.5
+	)
+	btn.visibility_changed.connect(func():
+		if not btn.is_visible_in_tree():
+			var prev_tw := _button_tweens.get(bid, null) as Tween
+			if prev_tw and prev_tw.is_valid():
+				prev_tw.kill()
+			_button_tweens.erase(bid)
+			_button_pressed[bid] = false
+			btn.scale = Vector2.ONE
+			btn.modulate = Color.WHITE
+		else:
+			btn.pivot_offset = btn.size * 0.5
+	)
+	btn.mouse_entered.connect(func():
+		if btn.disabled or bool(_button_pressed.get(bid, false)):
+			return
+		_tween_button_state(btn, Vector2(1.06, 1.06), Color(1.08, 1.08, 1.08, 1.0), 0.08, Tween.TRANS_QUAD, Tween.EASE_OUT)
+	)
+	btn.mouse_exited.connect(func():
+		if bool(_button_pressed.get(bid, false)):
+			return
+		_tween_button_state(btn, Vector2.ONE, Color.WHITE, 0.08, Tween.TRANS_QUAD, Tween.EASE_OUT)
+	)
+	btn.button_down.connect(func():
+		if btn.disabled:
+			return
+		_button_pressed[bid] = true
+		_tween_button_state(btn, Vector2(0.86, 0.86), Color(0.62, 0.62, 0.62, 1.0), 0.05, Tween.TRANS_QUAD, Tween.EASE_OUT)
+	)
+	btn.button_up.connect(func():
+		var was_down := bool(_button_pressed.get(bid, false))
+		_button_pressed[bid] = false
+		if not was_down:
+			return
+		var keep_hover := btn.is_visible_in_tree() and btn.is_hovered() and not btn.disabled
+		var target_scale := Vector2(1.06, 1.06) if keep_hover else Vector2.ONE
+		var target_mod := Color(1.08, 1.08, 1.08, 1.0) if keep_hover else Color.WHITE
+		_tween_button_state(btn, target_scale, target_mod, 0.10, Tween.TRANS_BACK, Tween.EASE_OUT)
+	)
+	btn.pressed.connect(func():
+		# Fallback click pulse when activated without pointer button_down (keyboard/controller)
+		if bool(_button_pressed.get(bid, false)):
+			return
+		var cur_tw := _button_tweens.get(bid, null) as Tween
+		if cur_tw and cur_tw.is_valid() and cur_tw.is_running():
+			return
+		btn.pivot_offset = btn.size * 0.5
+		var tw := btn.create_tween()
+		tw.tween_property(btn, "scale", Vector2(0.86, 0.86), 0.045).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(btn, "modulate", Color(0.62, 0.62, 0.62, 1.0), 0.045)
+		tw.tween_property(btn, "scale", Vector2.ONE, 0.09).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tw.parallel().tween_property(btn, "modulate", Color.WHITE, 0.09)
+		_button_tweens[bid] = tw
+	)
+
+
+func _tween_button_state(btn: BaseButton, target_scale: Vector2, target_mod: Color, duration: float, trans: Tween.TransitionType, ease_type: Tween.EaseType) -> void:
+	var bid := btn.get_instance_id()
+	var prev_tw := _button_tweens.get(bid, null) as Tween
+	if prev_tw and prev_tw.is_valid():
+		prev_tw.kill()
+	btn.pivot_offset = btn.size * 0.5
+	var tw := btn.create_tween().set_parallel(true)
+	tw.tween_property(btn, "scale", target_scale, duration).set_trans(trans).set_ease(ease_type)
+	tw.tween_property(btn, "modulate", target_mod, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_button_tweens[bid] = tw
+
+
+func _fade_out_bottom_dock() -> void:
+	if not bottom_dock:
+		return
+	if _bottom_dock_tween and _bottom_dock_tween.is_valid():
+		_bottom_dock_tween.kill()
+	_bottom_dock_tween = create_tween()
+	_bottom_dock_tween.tween_interval(0.07)
+	_bottom_dock_tween.tween_property(bottom_dock, "modulate:a", 0.0, 0.20)
+	_bottom_dock_tween.tween_callback(func(): bottom_dock.visible = false)
+
+
+func _fade_in_bottom_dock(duration: float = 0.3) -> void:
+	if not bottom_dock:
+		return
+	if _bottom_dock_tween and _bottom_dock_tween.is_valid():
+		_bottom_dock_tween.kill()
+	bottom_dock.visible = true
+	bottom_dock.modulate.a = 0.0
+	_bottom_dock_tween = create_tween()
+	_bottom_dock_tween.tween_property(bottom_dock, "modulate:a", 1.0, duration)
+
+
 func _play_sfx() -> void:
 	if Audio and SFX_CLICK:
 		Audio.play_sfx(SFX_CLICK)
@@ -803,10 +911,7 @@ func _on_start_tapped() -> void:
 		top_bar.visible = true
 		top_bar.modulate.a = 0.0
 		create_tween().tween_property(top_bar, "modulate:a", 1.0, 0.4)
-	if bottom_dock:
-		bottom_dock.visible = true
-		bottom_dock.modulate.a = 0.0
-		create_tween().tween_property(bottom_dock, "modulate:a", 1.0, 0.4)
+	_fade_in_bottom_dock(0.4)
 
 func _on_battle_pressed() -> void:
 	_play_sfx()
@@ -815,10 +920,7 @@ func _on_battle_pressed() -> void:
 func open_quest_mode_select() -> void:
 	if "menu_return_view" in GameManager:
 		GameManager.menu_return_view = "quest_select"
-	if bottom_dock:
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 0.0, 0.25)
-		tw.tween_callback(func(): bottom_dock.visible = false)
+	_fade_out_bottom_dock()
 	
 	if quest_overlay:
 		quest_overlay.visible = true
@@ -841,11 +943,8 @@ func close_quest_mode_select(restore_dock: bool = true) -> void:
 		tw_o.tween_property(quest_overlay, "modulate:a", 0.0, 0.2)
 		tw_o.tween_callback(func(): quest_overlay.visible = false)
 	
-	if bottom_dock and restore_dock:
-		bottom_dock.visible = true
-		bottom_dock.modulate.a = 0.0
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 1.0, 0.3)
+	if restore_dock:
+		_fade_in_bottom_dock()
 	
 	if treehouse_3d and treehouse_3d.has_method("hide_quest_modes"):
 		treehouse_3d.hide_quest_modes()
@@ -903,10 +1002,7 @@ func _on_dungeons_pressed() -> void:
 func open_dungeons() -> void:
 	if "menu_return_view" in GameManager:
 		GameManager.menu_return_view = "dungeons"
-	if bottom_dock:
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 0.0, 0.25)
-		tw.tween_callback(func(): bottom_dock.visible = false)
+	_fade_out_bottom_dock()
 
 	if dungeons_overlay:
 		dungeons_overlay.visible = true
@@ -934,11 +1030,8 @@ func close_dungeons(restore_dock: bool = true) -> void:
 		tw_o.tween_property(dungeons_overlay, "modulate:a", 0.0, 0.2)
 		tw_o.tween_callback(func(): dungeons_overlay.visible = false)
 
-	if bottom_dock and restore_dock:
-		bottom_dock.visible = true
-		bottom_dock.modulate.a = 0.0
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 1.0, 0.3)
+	if restore_dock:
+		_fade_in_bottom_dock()
 
 	if treehouse_3d and treehouse_3d.has_method("hide_dungeons_modes"):
 		treehouse_3d.hide_dungeons_modes()
@@ -980,10 +1073,7 @@ func _on_deck_pressed() -> void:
 func open_deck() -> void:
 	if "menu_return_view" in GameManager:
 		GameManager.menu_return_view = "deck"
-	if bottom_dock:
-		var tw := create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 0.0, 0.25)
-		tw.tween_callback(func(): bottom_dock.visible = false)
+	_fade_out_bottom_dock()
 
 	if deck_overlay:
 		deck_overlay.visible = true
@@ -1011,11 +1101,7 @@ func close_deck() -> void:
 		tw_o.tween_property(deck_overlay, "modulate:a", 0.0, 0.2)
 		tw_o.tween_callback(func(): deck_overlay.visible = false)
 
-	if bottom_dock:
-		bottom_dock.visible = true
-		bottom_dock.modulate.a = 0.0
-		var tw := create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 1.0, 0.3)
+	_fade_in_bottom_dock()
 
 	if treehouse_3d and treehouse_3d.has_method("hide_deck_modes"):
 		treehouse_3d.hide_deck_modes()
@@ -1110,10 +1196,7 @@ func _on_store_pressed() -> void:
 func open_store() -> void:
 	if "menu_return_view" in GameManager:
 		GameManager.menu_return_view = "store"
-	if bottom_dock:
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 0.0, 0.25)
-		tw.tween_callback(func(): bottom_dock.visible = false)
+	_fade_out_bottom_dock()
 
 	if store_overlay:
 		store_overlay.visible = true
@@ -1138,11 +1221,7 @@ func close_store() -> void:
 		tw_o.tween_property(store_overlay, "modulate:a", 0.0, 0.2)
 		tw_o.tween_callback(func(): store_overlay.visible = false)
 
-	if bottom_dock:
-		bottom_dock.visible = true
-		bottom_dock.modulate.a = 0.0
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 1.0, 0.3)
+	_fade_in_bottom_dock()
 
 	if treehouse_3d and treehouse_3d.has_method("hide_store_modes"):
 		treehouse_3d.hide_store_modes()
@@ -1175,10 +1254,7 @@ func _on_chests_pressed() -> void:
 func open_chests() -> void:
 	if "menu_return_view" in GameManager:
 		GameManager.menu_return_view = "chests"
-	if bottom_dock:
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 0.0, 0.25)
-		tw.tween_callback(func(): bottom_dock.visible = false)
+	_fade_out_bottom_dock()
 
 	if chests_overlay:
 		chests_overlay.visible = true
@@ -1208,11 +1284,7 @@ func close_chests() -> void:
 		tw_o.tween_property(chests_overlay, "modulate:a", 0.0, 0.2)
 		tw_o.tween_callback(func(): chests_overlay.visible = false)
 
-	if bottom_dock:
-		bottom_dock.visible = true
-		bottom_dock.modulate.a = 0.0
-		var tw = create_tween()
-		tw.tween_property(bottom_dock, "modulate:a", 1.0, 0.3)
+	_fade_in_bottom_dock()
 
 	if treehouse_3d and treehouse_3d.has_method("hide_chests_modes"):
 		treehouse_3d.hide_chests_modes()

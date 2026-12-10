@@ -27,6 +27,7 @@ const FACTION_COLORS := {
 	"Universal": Color(1.0, 1.0, 1.0),
 }
 
+signal card_pressed(card_view)
 signal card_clicked(card_view)
 
 @export var card_data: Dictionary = {}
@@ -246,4 +247,5 @@ func update_stats(new_atk: int, new_def: int) -> void:
 
 func _on_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		card_pressed.emit(self)
 		card_clicked.emit(self)

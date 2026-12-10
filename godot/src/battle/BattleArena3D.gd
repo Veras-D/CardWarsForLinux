@@ -142,6 +142,10 @@ var _player_lane_highlights: Array[MeshInstance3D] = []
 var _opponent_lane_highlights: Array[MeshInstance3D] = []
 var _highlight_pulse_time: float = 0.0
 var _active_highlights: Array[MeshInstance3D] = []
+var _drag_card_root: MeshInstance3D = null
+var _drag_card_vp: SubViewport = null
+var _drag_card_view: Control = null
+var _drag_card_key: String = ""
 var _hex_scan_root: Node3D = null
 var _hex_scan_mat: StandardMaterial3D = null
 var _hex_scan_active: bool = false
@@ -357,8 +361,10 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	if not _active_highlights.is_empty():
 		_highlight_pulse_time += delta * 4.5
-		var pulse := 0.38 + 0.22 * (0.5 + 0.5 * sin(_highlight_pulse_time))
+		var pulse := 0.36 + 0.18 * (0.5 + 0.5 * sin(_highlight_pulse_time))
 		for hi in _active_highlights:
+			if not is_instance_valid(hi):
+				continue
 			var mat := hi.material_override as StandardMaterial3D
 			if mat:
 				mat.albedo_color.a = pulse
@@ -2560,19 +2566,72 @@ func set_cards_in_hand_visible(visible_flag: bool, include_play_cards: bool = fa
 		opponent_playing_card.visible = visible_flag and include_play_cards
 
 
-func set_lane_highlight(is_player: bool, lane_idx: int, enabled: bool, color: Color = Color(0.98, 0.88, 0.15, 0.45)) -> void:
+func _find_lane_terrain_mesh(anchor: Node3D) -> MeshInstance3D:
+	if anchor == null:
+		return null
+	var holder := anchor.get_node_or_null("Terrain")
+	if holder == null:
+		return null
+	for child in holder.get_children():
+		var tm := child.get_node_or_null("TerrainMesh") as MeshInstance3D
+		if tm and tm.mesh:
+			return tm
+	return null
+
+
+func _ensure_land_highlight(anchor: Node3D, terrain_mesh: MeshInstance3D, is_player: bool) -> MeshInstance3D:
+	var hl := anchor.get_node_or_null("HighlightLand") as MeshInstance3D
+	if hl == null:
+		hl = MeshInstance3D.new()
+		hl.name = "HighlightLand"
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.render_priority = 2
+		hl.material_override = mat
+		anchor.add_child(hl)
+	hl.mesh = terrain_mesh.mesh
+	hl.scale = terrain_mesh.scale
+	hl.rotation_degrees = Vector3(0.0, 0.0 if is_player else 180.0, 0.0)
+	hl.position = Vector3(0.0, 0.008, 0.0)
+	return hl
+
+
+func set_lane_highlight(is_player: bool, lane_idx: int, enabled: bool, color: Color = Color(0.98, 0.88, 0.15, 0.65)) -> void:
 	var list := _player_lane_highlights if is_player else _opponent_lane_highlights
+	var anchors := _player_lane_anchors if is_player else _opponent_lane_anchors
 	if lane_idx < 0 or lane_idx >= list.size():
 		return
 	var hi := list[lane_idx]
-	hi.visible = enabled
-	var mat := hi.material_override as StandardMaterial3D
-	if mat:
-		mat.albedo_color = color
-	if enabled and not _active_highlights.has(hi):
-		_active_highlights.append(hi)
-	elif not enabled and _active_highlights.has(hi):
+	var anchor := anchors[lane_idx] if lane_idx < anchors.size() else null
+	var terrain_mesh := _find_lane_terrain_mesh(anchor)
+	if terrain_mesh != null:
+		# Full wavy landscape tint matching Unity CWTBDragToMove
+		hi.visible = false
 		_active_highlights.erase(hi)
+		var hl := _ensure_land_highlight(anchor, terrain_mesh, is_player)
+		hl.visible = enabled
+		var hl_mat := hl.material_override as StandardMaterial3D
+		if hl_mat:
+			hl_mat.albedo_color = color
+		if enabled and not _active_highlights.has(hl):
+			_active_highlights.append(hl)
+		elif not enabled and _active_highlights.has(hl):
+			_active_highlights.erase(hl)
+	else:
+		var old_hl := anchor.get_node_or_null("HighlightLand") as MeshInstance3D if anchor else null
+		if old_hl:
+			old_hl.visible = false
+			_active_highlights.erase(old_hl)
+		hi.visible = enabled
+		var mat := hi.material_override as StandardMaterial3D
+		if mat:
+			mat.albedo_color = color
+		if enabled and not _active_highlights.has(hi):
+			_active_highlights.append(hi)
+		elif not enabled and _active_highlights.has(hi):
+			_active_highlights.erase(hi)
 
 
 func clear_all_highlights() -> void:
@@ -2581,6 +2640,14 @@ func clear_all_highlights() -> void:
 		hi.visible = false
 	for hi in _opponent_lane_highlights:
 		hi.visible = false
+	for a in _player_lane_anchors:
+		var hl := a.get_node_or_null("HighlightLand") as MeshInstance3D
+		if hl:
+			hl.visible = false
+	for a in _opponent_lane_anchors:
+		var hl := a.get_node_or_null("HighlightLand") as MeshInstance3D
+		if hl:
+			hl.visible = false
 
 
 func get_lane_anchor(is_player: bool, lane_idx: int) -> Node3D:
@@ -3228,3 +3295,95 @@ func open_loot_chest(idx: int) -> Node3D:
 
 func focus_chest_zoom(idx: int, duration: float = 0.40) -> Tween:
 	return focus_loot_floor(duration)
+
+
+func _ensure_drag_card_rig() -> void:
+	if _drag_card_root != null and is_instance_valid(_drag_card_root):
+		return
+	_drag_card_vp = SubViewport.new()
+	_drag_card_vp.size = Vector2i(260, 368)
+	_drag_card_vp.transparent_bg = true
+	_drag_card_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(_drag_card_vp)
+
+	var card_scene := preload("res://scenes/components/CardView.tscn")
+	_drag_card_view = card_scene.instantiate() as Control
+	_drag_card_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_card_vp.add_child(_drag_card_view)
+	_drag_card_view.position = Vector2.ZERO
+	_drag_card_view.scale = Vector2.ONE
+
+	_drag_card_root = MeshInstance3D.new()
+	_drag_card_root.name = "DragCard3D"
+	var quad := QuadMesh.new()
+	# Exact Unity cardRoot scale (290 x 410 * 0.02 * 0.05 = 0.29m x 0.41m) lying flat
+	quad.size = Vector2(0.29, 0.41)
+	_drag_card_root.mesh = quad
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
+	mat.albedo_texture = _drag_card_vp.get_texture()
+	mat.render_priority = 5
+	_drag_card_root.material_override = mat
+	_drag_card_root.rotation_degrees = Vector3(-90.0, -90.0, 0.0)
+	_drag_card_root.visible = false
+	add_child(_drag_card_root)
+
+
+func show_drag_card(card_data: Dictionary, world_pos: Vector3) -> void:
+	_ensure_drag_card_rig()
+	var key := str(card_data.get("id", card_data.get("name", "")))
+	if key != _drag_card_key and _drag_card_view:
+		_drag_card_key = key
+		if _drag_card_view.has_method("render_card_at_size"):
+			_drag_card_view.render_card_at_size(card_data, Vector2(260.0, 368.0))
+		elif _drag_card_view.has_method("render_card"):
+			_drag_card_view.render_card(card_data)
+		_drag_card_view.pivot_offset = Vector2.ZERO
+		_drag_card_view.position = Vector2.ZERO
+		_drag_card_view.scale = Vector2.ONE
+	_drag_card_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_drag_card_root.position = Vector3(world_pos.x, BOARD_SURFACE_Y + 0.04, world_pos.z)
+	_drag_card_root.rotation_degrees = Vector3(-90.0, -90.0, 0.0)
+	_drag_card_root.visible = true
+
+
+func hide_drag_card() -> void:
+	if _drag_card_root and is_instance_valid(_drag_card_root):
+		_drag_card_root.visible = false
+	if _drag_card_vp and is_instance_valid(_drag_card_vp):
+		_drag_card_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+
+
+func pick_board_lane_for_drag(screen_pos: Vector2, container_size: Vector2) -> Dictionary:
+	if camera == null or container_size.x <= 1.0 or container_size.y <= 1.0:
+		return {"valid": false}
+	var sv := get_viewport()
+	var sv_size := Vector2(sv.get_visible_rect().size) if sv else container_size
+	var sv_pos := Vector2(screen_pos.x * (sv_size.x / container_size.x), screen_pos.y * (sv_size.y / container_size.y))
+	var ro := camera.project_ray_origin(sv_pos)
+	var rd := camera.project_ray_normal(sv_pos)
+	if absf(rd.y) < 0.001:
+		return {"valid": false}
+	var t := (BOARD_SURFACE_Y - ro.y) / rd.y
+	if t <= 0.05:
+		return {"valid": false}
+	var hit := ro + rd * t
+	if hit.x < -1.25 or hit.x > 1.25 or hit.z < -1.12 or hit.z > 1.18:
+		return {"valid": false}
+	var is_p := hit.x < 0.05
+	var best_lane := 0
+	var best_dz := 999.0
+	for i in range(4):
+		var dz := absf(hit.z - LANE_Z_CENTERS[i])
+		if dz < best_dz:
+			best_dz = dz
+			best_lane = i
+	return {
+		"valid": true,
+		"is_player": is_p,
+		"lane_idx": best_lane,
+		"world_pos": hit,
+	}

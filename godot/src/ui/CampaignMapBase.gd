@@ -30,7 +30,8 @@ const SFX_QUEST_GO = preload("res://assets/audio/sfx/Map_QuestGo.wav")
 @onready var deck_btn: TextureButton = $BottomHud/DeckBtn
 
 # Quest Detail Modal (F_QuestInfo)
-@onready var detail_modal: Control = $QuestDetailModal
+@onready var detail_modal: ColorRect = $QuestDetailModal
+@onready var modal_window_center: Control = $QuestDetailModal/WindowCenter
 @onready var modal_close_btn: TextureButton = $QuestDetailModal/WindowCenter/CloseBtn
 @onready var modal_level_label: Label = $QuestDetailModal/Panel/QuestHeader/LevelLabel if has_node("QuestDetailModal/Panel/QuestHeader/LevelLabel") else $QuestDetailModal/WindowCenter/QuestHeader/LevelLabel
 @onready var modal_condition_label: Label = $QuestDetailModal/WindowCenter/QuestInfoBox/ConditionLabel
@@ -109,6 +110,8 @@ var _modal_decks: Array[Dictionary] = []
 var _zoom_overlay: ColorRect = null
 var _zoom_card_holder: Control = null
 var _zoom_tween: Tween = null
+var _modal_tween: Tween = null
+var _modal_closing: bool = false
 var _launching_quest: bool = false
 
 
@@ -190,14 +193,19 @@ func _ready() -> void:
 		_wire_hud_button_reaction(modal_play_btn)
 		modal_play_btn.pressed.connect(_on_battle_pressed)
 	if modal_leader_left_btn:
+		_wire_hud_button_reaction(modal_leader_left_btn)
 		modal_leader_left_btn.pressed.connect(func(): _cycle_leader(-1))
 	if modal_leader_right_btn:
+		_wire_hud_button_reaction(modal_leader_right_btn)
 		modal_leader_right_btn.pressed.connect(func(): _cycle_leader(1))
 	if modal_deck_left_btn:
+		_wire_hud_button_reaction(modal_deck_left_btn)
 		modal_deck_left_btn.pressed.connect(func(): _cycle_deck(-1))
 	if modal_deck_right_btn:
+		_wire_hud_button_reaction(modal_deck_right_btn)
 		modal_deck_right_btn.pressed.connect(func(): _cycle_deck(1))
 
+	_stop_quest_modal_tween()
 	if detail_modal:
 		detail_modal.visible = false
 
@@ -217,6 +225,7 @@ func _ready() -> void:
 
 func on_map_opened() -> void:
 	_on_map_enter()
+	_stop_quest_modal_tween()
 	if detail_modal:
 		detail_modal.visible = false
 	if bottom_hud:
@@ -736,7 +745,7 @@ func _refresh_hud() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if detail_modal and detail_modal.visible and event.is_action_pressed("ui_cancel"):
-		if _launching_quest:
+		if _launching_quest or _modal_closing:
 			get_viewport().set_input_as_handled()
 			return
 		if _zoom_overlay != null and _zoom_overlay.visible:
@@ -744,6 +753,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		else:
 			_close_quest_modal()
 		get_viewport().set_input_as_handled()
+
+
+func _stop_quest_modal_tween() -> void:
+	if _modal_tween and _modal_tween.is_valid():
+		_modal_tween.kill()
+	_modal_tween = null
+	_modal_closing = false
+	if detail_modal:
+		detail_modal.color.a = 0.5
+	if modal_window_center:
+		modal_window_center.scale = Vector2.ONE
+		modal_window_center.modulate = Color.WHITE
 
 
 func _open_quest_modal(quest_id: String) -> void:
@@ -854,19 +875,81 @@ func _open_quest_modal(quest_id: String) -> void:
 	# Hide bottom map buttons while modal is open (matching CWMapQuestInfo.OnTweenEnableForward)
 	if bottom_hud:
 		bottom_hud.visible = false
+	_play_quest_modal_open_anim()
+
+
+func _play_quest_modal_open_anim() -> void:
+	if detail_modal == null:
+		return
+	_stop_quest_modal_tween()
 	detail_modal.visible = true
+	detail_modal.color.a = 0.0
+	_modal_tween = create_tween()
+	_modal_tween.tween_property(detail_modal, "color:a", 0.5, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if modal_window_center:
+		var wc_sz := modal_window_center.size
+		if wc_sz.x <= 1.0 or wc_sz.y <= 1.0:
+			wc_sz = Vector2(1000.0, 540.0)
+		modal_window_center.pivot_offset = wc_sz * 0.5
+		modal_window_center.scale = Vector2.ZERO
+		modal_window_center.modulate = Color.WHITE
+		_modal_tween.parallel().tween_method(func(u: float):
+			if not is_instance_valid(modal_window_center):
+				return
+			var s := StoreModalAnimator.evaluate_bounce(u)
+			modal_window_center.scale = Vector2(s, s)
+		, 0.0, 1.0, 0.48)
+	_modal_tween.chain().tween_callback(func():
+		_modal_tween = null
+		if is_instance_valid(modal_window_center):
+			modal_window_center.scale = Vector2.ONE
+		if is_instance_valid(detail_modal):
+			detail_modal.color.a = 0.5
+	)
 
 
 func _close_quest_modal(silent: bool = false) -> void:
 	if _launching_quest and not silent:
 		return
-	_close_zoom_card(true)
-	if not silent and Audio and SFX_CLICK:
-		Audio.play_sfx(SFX_CLICK)
-	if detail_modal:
+	if not detail_modal or not detail_modal.visible:
+		if bottom_hud:
+			bottom_hud.visible = true
+		return
+	if silent:
+		_close_zoom_card(true)
+		_stop_quest_modal_tween()
 		detail_modal.visible = false
-	if bottom_hud:
-		bottom_hud.visible = true
+		if bottom_hud:
+			bottom_hud.visible = true
+		return
+	if _modal_closing:
+		return
+	_close_zoom_card(true)
+	_stop_quest_modal_tween()
+	_modal_closing = true
+	if Audio and SFX_CLICK:
+		Audio.play_sfx(SFX_CLICK)
+	if modal_window_center:
+		var wc_sz := modal_window_center.size
+		if wc_sz.x <= 1.0 or wc_sz.y <= 1.0:
+			wc_sz = Vector2(1000.0, 540.0)
+		modal_window_center.pivot_offset = wc_sz * 0.5
+	_modal_tween = create_tween().set_parallel(true)
+	_modal_tween.tween_property(detail_modal, "color:a", 0.0, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	if modal_window_center:
+		_modal_tween.tween_property(modal_window_center, "scale", Vector2.ZERO, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+	_modal_tween.chain().tween_callback(func():
+		_modal_closing = false
+		_modal_tween = null
+		if is_instance_valid(detail_modal):
+			detail_modal.visible = false
+			detail_modal.color.a = 0.5
+		if is_instance_valid(modal_window_center):
+			modal_window_center.scale = Vector2.ONE
+			modal_window_center.modulate = Color.WHITE
+		if is_instance_valid(bottom_hud):
+			bottom_hud.visible = true
+	)
 
 
 func _load_available_decks() -> void:
