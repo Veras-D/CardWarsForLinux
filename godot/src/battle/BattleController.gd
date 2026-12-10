@@ -1385,7 +1385,9 @@ func execute_battle_phase() -> void:
 				phase_manager.transition_to(BattlePhaseManager.Phase.COMBAT_RESOLUTION)
 				phase_manager.resolve_combat_lane(i, clash_res)
 
-			if clash_res.id == "miss":
+			if bool(clash_res.get("no_attack", false)):
+				log_message("⚔️ %s has 0 Attack!" % attacker_name)
+			elif clash_res.id == "miss":
 				log_message("❌ MISSED! %s's attack missed completely!" % attacker_name)
 				if arena_3d:
 					arena_3d.animate_creature_lunge(true, i)

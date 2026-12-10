@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3 uid="uid://btlwhlmdl01"]
+[gd_scene load_steps=11 format=3 uid="uid://btlwhlmdl01"]
 
 [ext_resource type="Script" path="res://src/battle/BattleWheelModal.gd" id="1_script"]
 [ext_resource type="FontFile" path="res://assets/fonts/KBPlanetEarth.ttf" id="2_font"]
@@ -6,20 +6,61 @@
 [ext_resource type="Texture2D" path="res://assets/textures/battle/ring/Ring_Bar_ATK.png" id="4_atk_bar"]
 [ext_resource type="Texture2D" path="res://assets/textures/battle/hud/Battle_Flash.png" id="5_flash"]
 [ext_resource type="Texture2D" path="res://assets/textures/battle/hud/Undefended.png" id="6_undefended"]
+[ext_resource type="Texture2D" path="res://assets/textures/battle/ring/BattleRing_White.png" id="7_white"]
+
+[sub_resource type="Shader" id="Shader_RingDisc"]
+code = "shader_type canvas_item;
+
+uniform float hit_start : hint_range(0.0, 1.0) = 0.0;
+uniform float hit_end : hint_range(0.0, 1.0) = 0.85;
+uniform float crit_end : hint_range(0.0, 1.0) = 0.92;
+uniform vec4 bg_color : source_color = vec4(0.678, 0.216, 0.216, 0.678);
+uniform vec4 hit_color : source_color = vec4(0.176, 0.588, 0.255, 0.824);
+uniform vec4 crit_color : source_color = vec4(0.0, 1.0, 0.0, 1.0);
+
+void fragment() {
+	vec4 tex = texture(TEXTURE, UV);
+	vec2 d = UV - vec2(0.5, 0.506);
+	float frac = fract(atan(d.x, -d.y) / 6.28318530718);
+	vec4 col = bg_color;
+	if (frac >= hit_start && frac < hit_end) {
+		col = hit_color;
+	} else if (frac >= hit_end && frac < crit_end) {
+		col = crit_color;
+	}
+	float mask_a = clamp(tex.a * 1.0625, 0.0, 1.0);
+	COLOR = vec4(col.rgb, mask_a * col.a);
+}
+"
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_RingDisc"]
+shader = SubResource("Shader_RingDisc")
+shader_parameter/hit_start = 0.0
+shader_parameter/hit_end = 0.85
+shader_parameter/crit_end = 0.92
+shader_parameter/bg_color = Color(0.678, 0.216, 0.216, 0.678)
+shader_parameter/hit_color = Color(0.176, 0.588, 0.255, 0.824)
+shader_parameter/crit_color = Color(0, 1, 0, 1)
 
 [sub_resource type="LabelSettings" id="LabelSettings_Prompt"]
 font = ExtResource("2_font")
-font_size = 28
-font_color = Color(0.95, 0.97, 1, 1)
-outline_size = 6
-outline_color = Color(0.05, 0.08, 0.14, 1)
+font_size = 48
+font_color = Color(1, 1, 1, 1)
+outline_size = 4
+outline_color = Color(0, 0, 0, 0.92)
+shadow_size = 6
+shadow_color = Color(0, 0, 0, 0.85)
+shadow_offset = Vector2(3, 3)
 
 [sub_resource type="LabelSettings" id="LabelSettings_Callout"]
 font = ExtResource("2_font")
-font_size = 44
-font_color = Color(1, 0.9, 0.16, 1)
-outline_size = 8
-outline_color = Color(0.78, 0.18, 0.06, 1)
+font_size = 54
+font_color = Color(1, 0.92, 0.14, 1)
+outline_size = 10
+outline_color = Color(0.88, 0.34, 0.04, 1)
+shadow_size = 6
+shadow_color = Color(0, 0, 0, 0.85)
+shadow_offset = Vector2(3, 3)
 
 [node name="BattleWheelModal" type="Control"]
 layout_mode = 3
@@ -38,15 +79,17 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -140.0
-offset_top = -318.0
-offset_right = 140.0
-offset_bottom = -38.0
+offset_left = -153.0
+offset_top = -368.0
+offset_right = 153.0
+offset_bottom = -56.0
 grow_horizontal = 2
 grow_vertical = 0
+pivot_offset = Vector2(153, 156)
 mouse_filter = 2
 
 [node name="WheelContainer" type="CenterContainer" parent="RingAnchor"]
+modulate = Color(1, 1, 1, 0)
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -54,6 +97,54 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
+
+[node name="RingDisc" type="TextureRect" parent="RingAnchor"]
+material = SubResource("ShaderMaterial_RingDisc")
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("7_white")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="RingEdges" type="Control" parent="RingAnchor"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="RingOutline" type="TextureRect" parent="RingAnchor"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("3_outline")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="RingBaseDupFX" type="TextureRect" parent="RingAnchor"]
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+pivot_offset = Vector2(153, 156)
+mouse_filter = 2
+texture = ExtResource("7_white")
+expand_mode = 1
+stretch_mode = 5
 
 [node name="StarBurstFX" type="TextureRect" parent="RingAnchor"]
 visible = false
@@ -64,33 +155,15 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -110.0
-offset_top = -110.0
-offset_right = 110.0
-offset_bottom = 110.0
+offset_left = -125.0
+offset_top = -125.0
+offset_right = 125.0
+offset_bottom = 125.0
 grow_horizontal = 2
 grow_vertical = 2
-pivot_offset = Vector2(110, 110)
+pivot_offset = Vector2(125, 125)
 mouse_filter = 2
 texture = ExtResource("5_flash")
-expand_mode = 1
-stretch_mode = 5
-
-[node name="RingOutline" type="TextureRect" parent="RingAnchor"]
-layout_mode = 1
-anchors_preset = 8
-anchor_left = 0.5
-anchor_top = 0.5
-anchor_right = 0.5
-anchor_bottom = 0.5
-offset_left = -120.0
-offset_top = -120.0
-offset_right = 120.0
-offset_bottom = 120.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-texture = ExtResource("3_outline")
 expand_mode = 1
 stretch_mode = 5
 
@@ -101,16 +174,18 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
+offset_top = 2.0
+offset_bottom = 2.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 
 [node name="NeedleTex" type="TextureRect" parent="RingAnchor/NeedlePivot"]
 layout_mode = 0
-offset_left = -18.0
-offset_top = -122.0
-offset_right = 18.0
-offset_bottom = 12.0
+offset_left = -29.0
+offset_top = -173.0
+offset_right = 29.0
+offset_bottom = 11.0
 mouse_filter = 2
 texture = ExtResource("4_atk_bar")
 expand_mode = 1
@@ -124,13 +199,13 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -198.0
-offset_top = -215.0
-offset_right = 198.0
-offset_bottom = 120.0
+offset_left = -205.0
+offset_top = -225.0
+offset_right = 205.0
+offset_bottom = 125.0
 grow_horizontal = 2
 grow_vertical = 2
-pivot_offset = Vector2(198, 167.5)
+pivot_offset = Vector2(205, 175)
 mouse_filter = 2
 texture = ExtResource("6_undefended")
 expand_mode = 1
@@ -144,13 +219,13 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -240.0
-offset_top = -372.0
-offset_right = 240.0
-offset_bottom = -312.0
+offset_left = -260.0
+offset_top = -432.0
+offset_right = 260.0
+offset_bottom = -362.0
 grow_horizontal = 2
 grow_vertical = 0
-pivot_offset = Vector2(240, 30)
+pivot_offset = Vector2(260, 35)
 text = "Good!"
 label_settings = SubResource("LabelSettings_Callout")
 horizontal_alignment = 1
@@ -163,10 +238,10 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -260.0
-offset_top = -54.0
-offset_right = 260.0
-offset_bottom = -12.0
+offset_left = -320.0
+offset_top = -64.0
+offset_right = 320.0
+offset_bottom = -6.0
 grow_horizontal = 2
 grow_vertical = 0
 text = "Tap to Attack!"
