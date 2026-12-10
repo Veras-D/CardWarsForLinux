@@ -563,9 +563,13 @@ func start_player_turn() -> void:
 		lane.clear_tombstone()
 		lane.reset_turn()
 		if arena_3d:
-			arena_3d.set_lane_flooped(true, lane.lane_index, false, lane.has_creature)
+			arena_3d.set_lane_floop_button_state(true, lane.lane_index, lane.has_creature, false, lane.is_floop_blocked)
 	for lane in opponent_lanes:
 		lane.clear_tombstone()
+		lane.reset_turn()
+		if arena_3d:
+			arena_3d.set_lane_floop_button_state(false, lane.lane_index, lane.has_creature, false, lane.is_floop_blocked)
+	_sync_floop_buttons_visual_state()
 
 	if ability_system:
 		ability_system.dispatch_trigger(AbilitySystem.Trigger.ON_TURN_START)
@@ -1233,13 +1237,13 @@ func _cast_selected_spell_on_lane(target_lane: LaneSlot = null) -> bool:
 	return true
 
 func _on_floop_requested(lane: LaneSlot) -> void:
-	if not is_action_allowed() or not lane.has_creature or lane.is_flooped:
+	if not is_action_allowed() or not lane.has_creature or lane.is_flooped or lane.is_floop_blocked:
 		return
 	_prompt_floop_confirmation(lane)
 
 
 func _prompt_floop_confirmation(lane: LaneSlot) -> void:
-	if not is_action_allowed() or lane == null or not lane.has_creature or lane.is_flooped:
+	if not is_action_allowed() or lane == null or not lane.has_creature or lane.is_flooped or lane.is_floop_blocked:
 		return
 
 	var data = lane.creature_data
@@ -1283,7 +1287,7 @@ func _prompt_floop_confirmation(lane: LaneSlot) -> void:
 		_execute_floop_confirmed(lane)
 
 func _execute_floop_confirmed(lane: LaneSlot) -> void:
-	if lane == null or not lane.has_creature or lane.is_flooped:
+	if lane == null or not lane.has_creature or lane.is_flooped or lane.is_floop_blocked:
 		return
 	var data = lane.creature_data
 	var floop_cost := int(data.get("floop_cost", 0))
@@ -1322,9 +1326,10 @@ func _execute_floop_confirmed(lane: LaneSlot) -> void:
 	log_message("Flooped %s!" % data.get("name", "Creature"))
 
 	_trigger_floop_outcome(lane, data, true)
+	await get_tree().create_timer(0.01).timeout # keep frame boundary before async wait below
+	await _run_floop_outcome_async(lane, data, true)
 	_update_ui()
 
-	await get_tree().create_timer(1.0).timeout
 	if not is_inside_tree():
 		_is_summon_cinematic_active = false
 		return
@@ -1350,43 +1355,157 @@ func _trigger_floop_outcome(lane: LaneSlot, card_data: Dictionary, is_player_own
 	if vo_manager and GameManager:
 		var hero_name := GameManager.player_hero_name if is_player_owner else GameManager.opponent_hero_name
 		vo_manager.play_event(hero_name, VOManager.VOEvent.FLOOP, is_player_owner)
-	_spawn_floop_ability_vfx_for_lane(lane, card_data)
-	_execute_floop_ability(lane)
 
 
-func _spawn_floop_ability_vfx_for_lane(source_lane: LaneSlot, card_data: Dictionary) -> void:
-	if arena_3d == null or source_lane == null:
+func _run_floop_outcome_async(source_lane: LaneSlot, card_data: Dictionary, is_player_owner: bool) -> void:
+	## Matches Unity CWFloopActionManager + db_FloopActions.json data-driven camera/VFX/SFX sequencing.
+	if source_lane == null:
 		return
 	var script_name := str(card_data.get("script_name", ""))
+	var script_viz := str(card_data.get("script_viz_name", script_name))
+	if script_viz == "":
+		script_viz = script_name
+	var action_def := Database.get_floop_action(script_viz) if Database else {}
+
+	var spawn_fx := str(action_def.get("SpawnFX", ""))
+	var spawn_fx_owner := str(action_def.get("SpawnFXOwner", ""))
+	var spawn_fx_atk := str(action_def.get("SpawnFXATK", ""))
+	var spawn_fx_def := str(action_def.get("SpawnFXDEF", ""))
+	var spawn_fx_neutral := str(action_def.get("SpawnFXNeutral", ""))
+	var spawn_fx_magic := str(action_def.get("SpawnFXMagic", ""))
+	var spawn_fx_cost := str(action_def.get("SpawnFXCost", ""))
+	var spawn_fx_card := str(action_def.get("SpawnFXCard", ""))
+	var persist_fx := str(action_def.get("PersistFX", "")) != ""
+	var context_fx := str(action_def.get("ContextFX", ""))
+	var target_anim := str(action_def.get("TargetCreatureAnim", ""))
+	var cam_delay_raw := str(action_def.get("FloopCameraDelay", ""))
+	var cam_delay := clampf(float(cam_delay_raw), 0.55, 1.5) if cam_delay_raw != "" else 0.90
+
 	var is_p := source_lane.is_player
 	var idx := source_lane.lane_index
+	var opp_lanes := opponent_lanes if is_p else player_lanes
+	var has_opp_same := idx < opp_lanes.size() and opp_lanes[idx].has_creature
+
+	# 1. Hammer damage VFX (Wandering Bald Man, DamageAll, DamageOpponentHealSelf, etc.)
+	if spawn_fx == "Hammer" or target_anim == "Hammer":
+		var hit_indices: Array[int] = []
+		if script_name.find("All") >= 0:
+			for oi in range(opp_lanes.size()):
+				if opp_lanes[oi].has_creature:
+					hit_indices.append(oi)
+		elif script_name.find("Adjacents") >= 0:
+			if has_opp_same:
+				hit_indices.append(idx)
+			for off in [-1, 1]:
+				var adj_i: int = idx + off
+				if adj_i >= 0 and adj_i < opp_lanes.size() and opp_lanes[adj_i].has_creature:
+					hit_indices.append(adj_i)
+		elif has_opp_same:
+			hit_indices.append(idx)
+
+		if arena_3d:
+			var focus_i := hit_indices[0] if not hit_indices.is_empty() else idx
+			var focus_p := not is_p if not hit_indices.is_empty() else is_p
+			arena_3d.focus_floop_action(focus_p, focus_i, false, 0.22, true)
+			for ti in hit_indices:
+				arena_3d.play_floop_hammer_vfx(not is_p, ti)
+		# Wait until mallet slam connects (t ~ 1.02s in Hammer Take 001_31), then apply damage!
+		await get_tree().create_timer(1.02).timeout
+		if not is_inside_tree():
+			return
+		_execute_floop_ability(source_lane)
+		_update_ui()
+		if spawn_fx_owner != "" and arena_3d and source_lane.has_creature:
+			await get_tree().create_timer(0.25).timeout
+			if not is_inside_tree():
+				return
+			arena_3d.focus_floop_action(is_p, idx, false, 0.20, true)
+			arena_3d.play_floop_stat_vfx(is_p, idx, spawn_fx_owner)
+		await get_tree().create_timer(0.55).timeout
+		return
+
+	# 2. Persistent Lock / Status FX (Mouthball BlockFloop, Protection, Helpless)
+	if persist_fx and spawn_fx in ["FX_Battle_FallAsleep", "FX_Battle_Floop_Protection", "FX_Battle_Floop_Helpless"]:
+		if arena_3d and has_opp_same:
+			arena_3d.focus_floop_action(not is_p, idx, false, 0.22, true)
+		_execute_floop_ability(source_lane)
+		_sync_floop_buttons_visual_state()
+		if arena_3d and has_opp_same:
+			arena_3d.play_floop_persistent_lock_vfx(not is_p, idx, context_fx if context_fx != "" else "BlockFloop", spawn_fx)
+		await get_tree().create_timer(cam_delay).timeout
+		return
+
+	# 3. Sacrifice + Opponent Debuff (Ethan Allfire ATKPenaltySacrifice, LowerAllATKSacrifice)
+	if script_name in ["ATKPenaltySacrifice", "LowerAllATKSacrifice"]:
+		if arena_3d:
+			if has_opp_same:
+				arena_3d.focus_floop_action(not is_p, idx, false, 0.22, true)
+			if script_name == "LowerAllATKSacrifice":
+				for oi in range(opp_lanes.size()):
+					if opp_lanes[oi].has_creature:
+						arena_3d.play_floop_stat_vfx(not is_p, oi, "FX_Battle_AttackDown")
+			elif has_opp_same:
+				arena_3d.play_floop_stat_vfx(not is_p, idx, "FX_Battle_AttackDown")
+		await get_tree().create_timer(0.95).timeout
+		if not is_inside_tree():
+			return
+		_execute_floop_ability(source_lane)
+		_update_ui()
+		if arena_3d:
+			arena_3d.focus_setup_board(0.45)
+		await get_tree().create_timer(0.50).timeout
+		return
+
+	# 4. General Data-Driven VFX (Stat Down on Enemy, Stat Up/Heal on Friendly, Hero/Aux FX)
 	if arena_3d:
-		arena_3d.focus_floop_action(is_p, idx, false, 0.20, true)
-	if script_name.find("ATKDEFBonus") >= 0:
-		arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_AttackUp")
-		arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_DefenseUp")
-	elif script_name.find("ATKBonus") >= 0 or script_name.find("BonusATK") >= 0:
-		arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_AttackUp")
-	elif script_name.find("DEFBonus") >= 0 or script_name.find("BonusDEF") >= 0:
-		arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_DefenseUp")
-	elif script_name.find("Heal") >= 0:
-		arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_HealthUp")
-	elif script_name.find("LowerATK") >= 0 or script_name.find("ATKPenalty") >= 0:
-		var opp_lanes := opponent_lanes if is_p else player_lanes
-		if idx < opp_lanes.size() and opp_lanes[idx].has_creature:
+		var did_focus := false
+		if spawn_fx in ["FX_Battle_AttackDown", "FX_Battle_DefenseDown", "FX_Battle_PointDown", "FX_Battle_HealthUp"]:
+			if script_name.find("All") >= 0:
+				for oi in range(opp_lanes.size()):
+					if opp_lanes[oi].has_creature:
+						if not did_focus:
+							arena_3d.focus_floop_action(not is_p, oi, false, 0.20, true)
+							did_focus = true
+						arena_3d.play_floop_stat_vfx(not is_p, oi, spawn_fx)
+			elif has_opp_same:
+				arena_3d.focus_floop_action(not is_p, idx, false, 0.20, true)
+				did_focus = true
+				arena_3d.play_floop_stat_vfx(not is_p, idx, spawn_fx)
+		elif spawn_fx == "FX_GUI_Damage_Hammer":
+			arena_3d.play_floop_hero_damage_vfx(not is_p)
+			if script_name == "DamageOpponentAndHero" and has_opp_same:
+				arena_3d.focus_floop_action(not is_p, idx, false, 0.20, true)
+				did_focus = true
+				arena_3d.play_floop_hammer_vfx(not is_p, idx)
+
+		var self_fxs: Array[String] = []
+		for candidate in [spawn_fx_owner, spawn_fx_atk, spawn_fx_def]:
+			if candidate in ["FX_Battle_AttackUp", "FX_Battle_DefenseUp", "FX_Battle_HealthUp", "FX_Battle_AttackDown", "FX_Battle_DefenseDown", "FX_Battle_PointUp", "FX_Battle_PointDown"]:
+				if not self_fxs.has(candidate):
+					self_fxs.append(candidate)
+		if not self_fxs.is_empty():
+			if not did_focus:
+				arena_3d.focus_floop_action(is_p, idx, false, 0.20, true)
+				did_focus = true
+			for sfx_id in self_fxs:
+				arena_3d.play_floop_stat_vfx(is_p, idx, sfx_id)
+		elif spawn_fx_magic != "":
+			arena_3d.play_floop_aux_vfx(is_p, idx, spawn_fx_magic)
+		elif spawn_fx_cost != "":
+			arena_3d.play_floop_aux_vfx(is_p, idx, spawn_fx_cost)
+		elif spawn_fx_card != "":
+			arena_3d.play_floop_aux_vfx(is_p, idx, spawn_fx_card)
+		elif spawn_fx_neutral != "":
 			arena_3d.focus_floop_action(not is_p, idx, false, 0.20, true)
-			arena_3d.play_floop_stat_vfx(not is_p, idx, "FX_Battle_AttackDown")
-		else:
-			arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_AttackDown")
-	elif script_name.find("LowerDEF") >= 0 or script_name.find("DEFPenalty") >= 0 or script_name.find("ReduceDEF") >= 0:
-		var opp_lanes2 := opponent_lanes if is_p else player_lanes
-		if idx < opp_lanes2.size() and opp_lanes2[idx].has_creature:
-			arena_3d.focus_floop_action(not is_p, idx, false, 0.20, true)
-			arena_3d.play_floop_stat_vfx(not is_p, idx, "FX_Battle_DefenseDown")
-		else:
-			arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_DefenseDown")
-	else:
-		arena_3d.play_floop_stat_vfx(is_p, idx, "FX_Battle_AttackUp")
+			arena_3d.play_floop_aux_vfx(not is_p, idx, spawn_fx_neutral)
+		elif spawn_fx != "" and not did_focus:
+			arena_3d.focus_floop_action(is_p, idx, false, 0.20, true)
+			arena_3d.play_floop_aux_vfx(is_p, idx, spawn_fx)
+
+	_execute_floop_ability(source_lane)
+	_update_ui()
+	await get_tree().create_timer(cam_delay).timeout
+
 
 func _execute_floop_ability(source_lane: LaneSlot) -> void:
 	if ability_system:
@@ -1772,6 +1891,7 @@ func execute_battle_phase() -> void:
 	if ability_system:
 		ability_system.dispatch_trigger(AbilitySystem.Trigger.ON_TURN_END)
 
+	_end_owner_floop_blocks(false)
 	_end_turn_phase()
 
 	_advance_turn_counter(0)
@@ -1867,6 +1987,7 @@ func _on_network_action_executed(sender_id: int, action_type: String, payload: D
 						if o_lane.has_building:
 							arena_3d.play_entity_floop(false, slot_idx, true)
 					_trigger_floop_outcome(o_lane, o_lane.creature_data, false)
+					await _run_floop_outcome_async(o_lane, o_lane.creature_data, false)
 					log_message("%s flooped %s on Lane %d!" % [GameManager.remote_player_name, o_lane.creature_data.get("name", "Creature"), slot_idx + 1])
 					_update_ui()
 
@@ -1980,7 +2101,18 @@ func _begin_opponent_card_play(hand_idx: int, cost: int, c_data: Dictionary, vo_
 	return is_inside_tree()
 
 
+func _end_owner_floop_blocks(is_player_owner: bool) -> void:
+	## Matches Unity GameState.EndTurn -> FloopBlocked = false -> restores green FloopPad and removes BlockFloop lock VFX.
+	var target_lanes := player_lanes if is_player_owner else opponent_lanes
+	for l in target_lanes:
+		l.end_turn_clear_blocks()
+		if arena_3d:
+			arena_3d.clear_persistent_status_vfx(is_player_owner, l.lane_index, "BlockFloop")
+	_sync_floop_buttons_visual_state()
+
+
 func execute_opponent_turn() -> void:
+	_end_owner_floop_blocks(true)
 	_pending_confirm_mode = ""
 	_pending_confirm_lane = null
 	_pending_confirm_leader = ""
@@ -2003,6 +2135,10 @@ func execute_opponent_turn() -> void:
 		lane.clear_tombstone()
 	for lane in opponent_lanes:
 		lane.clear_tombstone()
+		lane.reset_turn()
+		if arena_3d:
+			arena_3d.set_lane_floop_button_state(false, lane.lane_index, lane.has_creature, false, lane.is_floop_blocked)
+	_sync_floop_buttons_visual_state()
 
 	if ability_system:
 		ability_system.dispatch_trigger(AbilitySystem.Trigger.ON_TURN_START)
@@ -2107,7 +2243,7 @@ func execute_opponent_turn() -> void:
 	for o_lane in opponent_lanes:
 		if not is_inside_tree():
 			return
-		if not o_lane.has_creature or o_lane.is_flooped:
+		if not o_lane.has_creature or o_lane.is_flooped or o_lane.is_floop_blocked:
 			continue
 		var o_data: Dictionary = o_lane.creature_data
 		var f_cost := int(o_data.get("floop_cost", 0))
@@ -2125,15 +2261,17 @@ func execute_opponent_turn() -> void:
 		opponent_mp -= f_cost
 		o_lane.set_flooped(true)
 		_trigger_floop_outcome(o_lane, o_data, false)
+		await _run_floop_outcome_async(o_lane, o_data, false)
 		log_message("%s flooped %s on Lane %d!" % [
 			GameManager.opponent_hero_name, o_data.get("name", "Creature"), o_lane.lane_index + 1
 		])
 		_update_ui()
-		await get_tree().create_timer(0.45).timeout
+		await get_tree().create_timer(0.35).timeout
 
 	# Turn 1 No-Attack parity
 	if _game_turn_count <= 1:
 		log_message("%s ended Turn 1!" % GameManager.opponent_hero_name)
+		_end_owner_floop_blocks(false)
 		if arena_3d:
 			arena_3d.focus_setup_board(0.45)
 		if ability_system:
@@ -2276,6 +2414,7 @@ func execute_opponent_turn() -> void:
 	if ability_system:
 		ability_system.dispatch_trigger(AbilitySystem.Trigger.ON_TURN_END)
 
+	_end_owner_floop_blocks(false)
 	_end_turn_phase()
 
 	_advance_turn_counter(1)
@@ -2661,7 +2800,7 @@ func _update_ui() -> void:
 
 
 func _can_lane_floop_now(lane: LaneSlot) -> bool:
-	if lane == null or not lane.has_creature or lane.is_flooped:
+	if lane == null or not lane.has_creature or lane.is_flooped or lane.is_floop_blocked:
 		return false
 	if not is_player_turn or _in_battle_phase_hud or _is_summon_cinematic_active or _match_ended:
 		return false
@@ -2683,10 +2822,10 @@ func _sync_floop_buttons_visual_state() -> void:
 	for i in range(player_lanes.size()):
 		var p_lane := player_lanes[i]
 		var can_f := _can_lane_floop_now(p_lane)
-		arena_3d.set_lane_floop_button_state(true, i, p_lane.has_creature, can_f, false)
+		arena_3d.set_lane_floop_button_state(true, i, p_lane.has_creature, can_f, p_lane.is_floop_blocked)
 	for i in range(opponent_lanes.size()):
 		var o_lane := opponent_lanes[i]
-		arena_3d.set_lane_floop_button_state(false, i, o_lane.has_creature, false, false)
+		arena_3d.set_lane_floop_button_state(false, i, o_lane.has_creature, false, o_lane.is_floop_blocked)
 
 
 func _setup_mp_orb_liquid(bar: TextureProgressBar, phase: float) -> void:

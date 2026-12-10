@@ -363,6 +363,7 @@ def export_unity_subtree_to_glb(
     double_sided_mats: bool = False,
     wrap_root_name: str | None = None,
     zero_root_pos: bool = False,
+    rigid_split_single_bone: bool = False,
 ) -> bool:
     """
     Exports a Unity .prefab (root_go_id=None) or subtree of a .unity scene (root_go_id set)
@@ -526,6 +527,91 @@ def export_unity_subtree_to_glb(
         bps = mdata["bps"]
         weights = mdata["weights"]
         bone_indices = mdata["bone_indices"]
+        submeshes = _parse_submeshes(rec["mesh_path"])
+        if not submeshes or len(submeshes) == 1:
+            submeshes = [(0, len(tris) * 3)]
+
+        # Optional rigid bone attachment (avoids GPU skinning issues when every tri is rigidly on 1 bone)
+        if rigid_split_single_bone and bones_tr and bps and len(weights) == len(verts) and len(bone_indices) == len(verts):
+            joint_nodes = [tr_to_node[btr] for btr in bones_tr if btr in tr_to_node]
+            nb = min(len(joint_nodes), len(bps))
+            is_all_rigid = nb > 0 and all(weights[vi][0] >= 0.999 and bone_indices[vi][0] < nb for vi in range(len(verts)))
+            if is_all_rigid:
+                t_bones = [bone_indices[a][0] for a, b, c in tris]
+                has_mixed = any(len({bone_indices[a][0], bone_indices[b][0], bone_indices[c][0]}) > 1 for a, b, c in tris)
+                if not has_mixed and len(joint_nodes) == len(bones_tr):
+                    ibms_gltf = []
+                    for bi in range(nb):
+                        B = [row[:] for row in bps[bi]]
+                        for r in range(4):
+                            B[r][2] = -B[r][2]
+                        for c in range(4):
+                            B[2][c] = -B[2][c]
+                        ibms_gltf.append(B)
+
+                    uv_list_xformed = []
+                    for u, v in uvs:
+                        uu, vv = (u * uv_sx + uv_ox, v * uv_sy + uv_oy) if apply_uv_xform else (u, v)
+                        uv_list_xformed.append((uu, 1.0 - vv))
+
+                    for bi in range(nb):
+                        B = ibms_gltf[bi]
+                        prims_b = []
+                        v_remap: dict[int, int] = {}
+                        b_verts: list[tuple[float, float, float]] = []
+                        b_uvs: list[tuple[float, float]] = []
+                        for sm_i, (first_idx, icount) in enumerate(submeshes):
+                            t_start = first_idx // 3
+                            t_end = min(len(tris), (first_idx + icount) // 3)
+                            idx_b = bytearray()
+                            tri_cnt = 0
+                            for ti in range(t_start, t_end):
+                                if t_bones[ti] != bi:
+                                    continue
+                                a, b, c = tris[ti]
+                                mapped = []
+                                for ov in (a, b, c):
+                                    if ov not in v_remap:
+                                        vx, vy, vz = verts[ov]
+                                        gx, gy, gz = vx, vy, -vz
+                                        lx = B[0][0] * gx + B[0][1] * gy + B[0][2] * gz + B[0][3]
+                                        ly = B[1][0] * gx + B[1][1] * gy + B[1][2] * gz + B[1][3]
+                                        lz = B[2][0] * gx + B[2][1] * gy + B[2][2] * gz + B[2][3]
+                                        v_remap[ov] = len(b_verts)
+                                        b_verts.append((lx, ly, lz))
+                                        b_uvs.append(uv_list_xformed[ov])
+                                    mapped.append(v_remap[ov])
+                                idx_b.extend(struct.pack("<3I", mapped[0], mapped[2], mapped[1]))
+                                tri_cnt += 1
+                            if tri_cnt > 0:
+                                acc_ib = builder.add_accessor(bytes(idx_b), 5125, tri_cnt * 3, "SCALAR", target=34963)
+                                mp = mat_paths[sm_i] if sm_i < len(mat_paths) else (mat_paths[0] if mat_paths else "")
+                                minfo = _parse_material(mp, guid_index) if mp else first_mat_info
+                                mat_idx = builder.get_or_add_material(minfo, double_sided=double_sided_mats)
+                                prims_b.append({"attributes": {}, "indices": acc_ib, "material": mat_idx})
+                        if prims_b and b_verts:
+                            pb = bytearray()
+                            ub = bytearray()
+                            mn = [1e30, 1e30, 1e30]
+                            mx = [-1e30, -1e30, -1e30]
+                            for lx, ly, lz in b_verts:
+                                pb.extend(struct.pack("<3f", lx, ly, lz))
+                                for k, val in enumerate((lx, ly, lz)):
+                                    if val < mn[k]: mn[k] = val
+                                    if val > mx[k]: mx[k] = val
+                            for uu, vv in b_uvs:
+                                ub.extend(struct.pack("<2f", uu, vv))
+                            ap_b = builder.add_accessor(bytes(pb), 5126, len(b_verts), "VEC3", target=34962, min_v=mn, max_v=mx)
+                            au_b = builder.add_accessor(bytes(ub), 5126, len(b_uvs), "VEC2", target=34962)
+                            for pr in prims_b:
+                                pr["attributes"] = {"POSITION": ap_b, "TEXCOORD_0": au_b}
+                            m_idx = len(builder.meshes)
+                            builder.meshes.append({"name": f"{rec['go_name']}_b{bi}", "primitives": prims_b})
+                            ch_idx = len(builder.nodes)
+                            builder.nodes.append({"name": f"{rec['go_name']}_b{bi}", "mesh": m_idx})
+                            builder.nodes[joint_nodes[bi]].setdefault("children", []).append(ch_idx)
+                    continue
+
         if bones_tr and bps and len(weights) == len(verts) and len(bone_indices) == len(verts):
             joint_nodes = [tr_to_node[btr] for btr in bones_tr if btr in tr_to_node]
             if len(joint_nodes) == len(bones_tr):
@@ -569,11 +655,6 @@ def export_unity_subtree_to_glb(
                 skin_idx = len(builder.skins)
                 builder.skins.append(skin_dict)
                 builder.nodes[rec["node_idx"]]["skin"] = skin_idx
-
-        # Submeshes
-        submeshes = _parse_submeshes(rec["mesh_path"])
-        if not submeshes or len(submeshes) == 1:
-            submeshes = [(0, len(tris) * 3)]
 
         primitives = []
         for sm_i, (first_idx, icount) in enumerate(submeshes):

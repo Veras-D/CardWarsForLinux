@@ -17,6 +17,7 @@ var creature_data: Dictionary = {}
 var current_atk: int = 0
 var current_def: int = 0
 var is_flooped: bool = false
+var is_floop_blocked: bool = false
 var has_creature: bool = false
 var has_tombstone: bool = false
 var active_tombstone: Control = null
@@ -328,16 +329,26 @@ func set_flooped(state: bool) -> void:
 	var card_node = _get_card_node()
 	if card_node:
 		card_node.set_flooped(state)
-	floop_btn.disabled = state
+	floop_btn.disabled = state or is_floop_blocked
+
+func set_floop_blocked(state: bool) -> void:
+	is_floop_blocked = state
+	if floop_btn:
+		floop_btn.disabled = is_flooped or is_floop_blocked
 
 func reset_turn() -> void:
 	if has_creature:
 		set_flooped(false)
 
+func end_turn_clear_blocks() -> void:
+	set_floop_blocked(false)
+
 func clear_slot() -> void:
 	has_creature = false
 	creature_data.clear()
 	current_atk = 0
+	is_flooped = false
+	is_floop_blocked = false
 	current_def = 0
 	is_flooped = false
 	floop_btn.visible = false

@@ -157,6 +157,7 @@ var _mat_cache: Dictionary = {}
 var _tex_cache: Dictionary = {}
 var _creature_heights: Dictionary = {} # key: "p_0" / "o_0" -> float height
 var _entity_meta: Dictionary = {} # key: "p_0_c" / "p_0_b" / "o_0_c" / "o_0_b" -> Dictionary
+var _persistent_status_vfx: Dictionary = {} # key: "p_0_BlockFloop" -> Node3D
 var _floop_idle_fx_nodes: Array[Dictionary] = []
 var _floop_idle_fx_time: float = 0.0
 
@@ -193,8 +194,20 @@ const FX_FLOOP_SWORD_BROKEN_TEX: String = "res://assets/textures/battle/FX_Sword
 const FX_FLOOP_SHIELD_BROKEN_TEX: String = "res://assets/textures/battle/FX_ShieldBrokenIcon_TGA.png"
 const FX_SMOKE_GREY_TEX: String = "res://assets/textures/battle/fx/FX_Smoke_Grey_PNG.png"
 const FX_FLARE1_TEX: String = "res://assets/textures/battle/fx/Flare1_PNG.png"
+const FX_SKULL_TEX: String = "res://assets/textures/battle/fx/FX_Skull_TGA.png"
+const FX_HIT_IMPACT_TEX: String = "res://assets/textures/battle/fx/FX_HitImpactA1_PNG.png"
+const FX_HIT_IMPACT2_TEX: String = "res://assets/textures/battle/fx/HitImpactA2_PNG.png"
+const FX_HIT_IMPACT3_TEX: String = "res://assets/textures/battle/fx/HitImpactA3_PNG.png"
+const FX_GLOW_BALL_TEX: String = "res://assets/textures/battle/fx/FX_Glow_ball3_grey_TGA.png"
+const FX_BURST_SPARKLES_TEX: String = "res://assets/textures/battle/fx/FX_BurstSparkles2x2_PNG.png"
+const FX_LOCK_TEX: String = "res://assets/textures/battle/fx/Lock.png"
+const HAMMER_PROP_PATH: String = "res://assets/models/battle/props/Hammer.glb"
+const LOCK_PROP_PATH: String = "res://assets/models/battle/props/Lock.glb"
 const SFX_REZIN_PATH: String = "res://assets/audio/sfx/FX_RezInParticle.wav"
 const SFX_DEREZ_PATH: String = "res://assets/audio/sfx/SFX_Derez.wav"
+const SFX_HAMMER_PATH: String = "res://assets/audio/sfx/Hammer.wav"
+const SFX_FALL_ASLEEP_PATH: String = "res://assets/audio/sfx/SFX_FallAsleep.wav"
+const SFX_DAMAGE_BURST_PATH: String = "res://assets/audio/sfx/SFX_DamageBurst.wav"
 const SFX_LOOT_DROP_CHEST_PATH: String = "res://assets/audio/sfx/FX_LootDrop_Chest.wav"
 const SFX_LOOT_CHEST_OPEN_PATH: String = "res://assets/audio/sfx/FX_LootDrop_ChestOpen_LootAfterBattle.wav"
 
@@ -417,6 +430,10 @@ func _build_lane_anchors() -> void:
 	_opponent_lane_highlights.clear()
 	_creature_heights.clear()
 	_entity_meta.clear()
+	for vfx_node in _persistent_status_vfx.values():
+		if is_instance_valid(vfx_node):
+			(vfx_node as Node).queue_free()
+	_persistent_status_vfx.clear()
 	_floop_idle_fx_nodes.clear()
 
 	for i in range(4):
@@ -1303,7 +1320,7 @@ func _spawn_rising_stat_sprite(holder: Node3D, tex: Texture2D, start_pos: Vector
 	tw_move.tween_property(sp, "position:y", start_pos.y + lift_m, 0.85).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	var tw_alpha := create_tween()
 	tw_alpha.tween_interval(delay_s)
-	tw_alpha.tween_property(sp, "modulate:a", 1.0, 0.12)
+	tw_alpha.tween_property(sp, "modulate:a", tint.a, 0.12)
 	tw_alpha.tween_interval(0.38)
 	tw_alpha.tween_property(sp, "modulate:a", 0.0, 0.32)
 	tw_alpha.tween_callback(func():
@@ -1330,7 +1347,7 @@ func play_floop_stat_vfx(is_player: bool, lane_idx: int, fx_name: String) -> voi
 	var show_plus := true
 
 	match fx_name:
-		"FX_Battle_AttackUp":
+		"FX_Battle_AttackUp", "FX_Battle_PointUp":
 			icon_tex_path = FX_FLOOP_SWORD_TEX
 			plus_tex_path = FX_FLOOP_PLUS_TEX
 			sfx_path = "res://assets/audio/sfx/FX_Battle_AttackUp.wav"
@@ -1349,15 +1366,11 @@ func play_floop_stat_vfx(is_player: bool, lane_idx: int, fx_name: String) -> voi
 			swirl_tint = Color(1.0, 0.48, 0.62, 0.85)
 			show_plus = true
 		"FX_Battle_AttackDown":
-			icon_tex_path = FX_FLOOP_SWORD_BROKEN_TEX
-			sfx_path = "res://assets/audio/sfx/FX_Battle_AttackDown.wav"
-			swirl_tint = Color(0.95, 0.30, 0.30, 0.80)
-			show_plus = false
+			_play_stat_down_vfx(holder, is_player, lane_idx, FX_FLOOP_SWORD_BROKEN_TEX, "res://assets/audio/sfx/FX_Battle_AttackDown.wav", Color(0.85, 0.25, 0.25, 0.50))
+			return
 		"FX_Battle_DefenseDown", "FX_Battle_PointDown":
-			icon_tex_path = FX_FLOOP_SHIELD_BROKEN_TEX
-			sfx_path = "res://assets/audio/sfx/FX_Battle_DefenseDown.wav"
-			swirl_tint = Color(0.40, 0.68, 0.95, 0.80)
-			show_plus = false
+			_play_stat_down_vfx(holder, is_player, lane_idx, FX_FLOOP_SHIELD_BROKEN_TEX, "res://assets/audio/sfx/FX_Battle_DefenseDown.wav", Color(0.35, 0.60, 0.90, 0.50))
+			return
 
 	if Audio and ResourceLoader.exists(sfx_path):
 		Audio.play_sfx(load(sfx_path), -3.0)
@@ -1386,6 +1399,469 @@ func play_floop_stat_vfx(is_player: bool, lane_idx: int, fx_name: String) -> voi
 			_spawn_rising_stat_sprite(holder, icon_tex, icon_offsets[idx], 0.14, delay_s, 0.26)
 		if plus_tex:
 			_spawn_rising_stat_sprite(holder, plus_tex, plus_offsets[idx], 0.11, delay_s + 0.04, 0.25, Color(0.95, 0.88, 1.0, 1.0))
+
+
+func _spawn_billboard_rot_quad(holder: Node3D, tex: Texture2D, start_pos: Vector3, world_height: float, delay_s: float, lifetime: float, start_rot_rad: float, spin_rad: float, tint: Color, accel_y: float = 0.0, peak_in_frac: float = 0.25, hold_end_frac: float = 0.55) -> void:
+	if holder == null or tex == null:
+		return
+	var aspect := float(tex.get_width()) / maxf(1.0, float(tex.get_height()))
+	var qm := QuadMesh.new()
+	qm.size = Vector2(world_height * aspect, world_height)
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, depth_test_disabled, cull_disabled, blend_mix;
+uniform sampler2D tex : source_color, filter_linear;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float rot_z = 0.0;
+void vertex() {
+	mat4 mv = VIEW_MATRIX * MODEL_MATRIX;
+	float sx = length(MODEL_MATRIX[0].xyz);
+	float sy = length(MODEL_MATRIX[1].xyz);
+	float c = cos(rot_z);
+	float s = sin(rot_z);
+	mv[0] = vec4( c * sx,  s * sx, 0.0, 0.0);
+	mv[1] = vec4(-s * sy,  c * sy, 0.0, 0.0);
+	mv[2] = vec4(0.0, 0.0, 1.0, 0.0);
+	MODELVIEW_MATRIX = mv;
+}
+void fragment() {
+	vec4 col = texture(tex, UV) * tint;
+	ALBEDO = col.rgb;
+	ALPHA = col.a;
+}
+"""
+	var smat := ShaderMaterial.new()
+	smat.shader = sh
+	smat.set_shader_parameter("tex", tex)
+	smat.set_shader_parameter("tint", Color(tint.r, tint.g, tint.b, 0.0))
+	smat.set_shader_parameter("rot_z", start_rot_rad)
+	smat.render_priority = 8
+
+	var mi := MeshInstance3D.new()
+	mi.mesh = qm
+	mi.material_override = smat
+	mi.position = start_pos
+	holder.add_child(mi)
+
+	var mi_id := mi.get_instance_id()
+	var fade_in := lifetime * peak_in_frac
+	var hold_t := lifetime * maxf(0.0, hold_end_frac - peak_in_frac)
+	var fade_out := maxf(0.02, lifetime - fade_in - hold_t)
+	var tw := create_tween()
+	tw.tween_interval(delay_s)
+	tw.tween_method(func(u: float) -> void:
+		var t_sec := u * lifetime
+		smat.set_shader_parameter("rot_z", lerpf(start_rot_rad, start_rot_rad + spin_rad, u))
+		if absf(accel_y) > 0.0001:
+			mi.position = start_pos + Vector3(0.0, 0.5 * accel_y * t_sec * t_sec, 0.0)
+	, 0.0, 1.0, lifetime)
+	var tw_a := create_tween()
+	tw_a.tween_interval(delay_s)
+	tw_a.tween_method(func(a: float) -> void:
+		smat.set_shader_parameter("tint", Color(tint.r, tint.g, tint.b, a))
+	, 0.0, tint.a, fade_in)
+	tw_a.tween_interval(hold_t)
+	tw_a.tween_method(func(a: float) -> void:
+		smat.set_shader_parameter("tint", Color(tint.r, tint.g, tint.b, a))
+	, tint.a, 0.0, fade_out)
+	tw_a.tween_callback(func():
+		var n := instance_from_id(mi_id) as Node
+		if is_instance_valid(n):
+			n.queue_free()
+	)
+
+
+func _play_stat_down_vfx(holder: Node3D, is_player: bool, lane_idx: int, icon_tex_path: String, sfx_path: String, swirl_tint: Color) -> void:
+	## Exact Unity FX_Battle_AttackDown / FX_Battle_DefenseDown:
+	## - CircleSpeedLine: startSize=12*0.05=0.60m, y=0.10->0.07m, rot -360deg/s, 5 rings over 1s
+	## - FX_Icon: (-3, 9, 0)*0.05 -> y=0.45m, z=±0.15m, ForceModule y=-11*0.05=-0.55m/s^2, lifetime=1.2s
+	## - FX_MinusIcon: (0, 5, 0)*0.05 -> y=0.25m, sphere r=0.185m, ForceModule y=-13*0.05=-0.65m/s^2, lifetime=0.75s, rot ±60deg
+	if Audio and ResourceLoader.exists(sfx_path):
+		Audio.play_sfx(load(sfx_path), -3.0)
+
+	# 1. Dark CircleSpeedLine vortex around creature
+	if ResourceLoader.exists(FX_FLOOP_SPEEDLINE_TEX):
+		var speed_tex := load(FX_FLOOP_SPEEDLINE_TEX) as Texture2D
+		var q_mesh := QuadMesh.new()
+		q_mesh.size = Vector2(0.58, 0.58)
+		for i in range(6):
+			var ring := MeshInstance3D.new()
+			ring.mesh = q_mesh
+			ring.rotation_degrees = Vector3(-90.0 + randf_range(-2.5, 2.5), float(i * 60), randf_range(-2.5, 2.5))
+			var start_y := 0.085
+			ring.position = Vector3(0.0, start_y, 0.0)
+			var rmat := StandardMaterial3D.new()
+			rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			rmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			rmat.no_depth_test = false
+			rmat.render_priority = 4
+			rmat.albedo_texture = speed_tex
+			rmat.albedo_color = Color(0.07, 0.045, 0.10, 0.0)
+			ring.material_override = rmat
+			holder.add_child(ring)
+			var ring_id := ring.get_instance_id()
+			var delay_s := float(i) * 0.10
+			var tw_r := create_tween()
+			tw_r.set_parallel(true)
+			tw_r.tween_property(ring, "rotation_degrees:y", ring.rotation_degrees.y - 360.0, 0.50).set_delay(delay_s)
+			tw_r.tween_property(ring, "position:y", 0.045, 0.50).set_delay(delay_s)
+			var tw_a := create_tween()
+			tw_a.tween_interval(delay_s)
+			tw_a.tween_property(rmat, "albedo_color:a", 0.26, 0.13)
+			tw_a.tween_property(rmat, "albedo_color:a", 0.0, 0.37)
+			tw_a.tween_callback(func():
+				var n := instance_from_id(ring_id) as Node
+				if is_instance_valid(n):
+					n.queue_free()
+			)
+
+	# 2. Prominent broken sword / shield icon with Unity ForceModule y = -11 * 0.05 = -0.55 m/s^2
+	# Position shifted slightly deeper (+X toward pad/dome) and outward (±Z) so it clears creature wingtips cleanly like Unity video
+	if ResourceLoader.exists(icon_tex_path):
+		var icon_tex := load(icon_tex_path) as Texture2D
+		if icon_tex:
+			var icon_pos := Vector3(-0.04 if is_player else 0.04, 0.43, -0.175 if is_player else 0.175)
+			var icon_tint := Color(1.0, 0.92, 0.92, 0.92) if icon_tex_path == FX_FLOOP_SWORD_BROKEN_TEX else Color(0.92, 0.96, 1.0, 0.92)
+			_spawn_billboard_rot_quad(holder, icon_tex, icon_pos, 0.25, 0.0, 1.15, 0.0, 0.0, icon_tint, -0.55, 0.40, 0.72)
+
+	# 3. Falling/rotating skulls (FX_MinusIcon): positive X pushes behind creature above FLOOP pad; negative Z drifts off to left edge
+	var skull_path := FX_SKULL_TEX if ResourceLoader.exists(FX_SKULL_TEX) else "res://assets/textures/battle/fx/FX_Skull2_PNG.png"
+	if ResourceLoader.exists(skull_path):
+		var skull_tex := load(skull_path) as Texture2D
+		var skull_specs := [
+			[Vector3(0.14, 0.34, -0.02), 0.125, 0.12, 0.24, -0.35, 0.68],
+			[Vector3(0.10, 0.31, -0.08), 0.140, 0.25, -0.18, 0.42, 0.62],
+			[Vector3(0.06, 0.28, -0.17), 0.115, 0.40, -0.38, -0.45, 0.72],
+			[Vector3(0.13, 0.32, 0.01), 0.110, 0.58, 0.30, 0.35, 0.66],
+			[Vector3(0.04, 0.25, -0.15), 0.120, 0.76, -0.25, -0.40, 0.60],
+		]
+		for spec in skull_specs:
+			var s_pos: Vector3 = spec[0]
+			if is_player:
+				s_pos.x = -s_pos.x
+				s_pos.z = -s_pos.z
+			_spawn_billboard_rot_quad(holder, skull_tex, s_pos, float(spec[1]), float(spec[2]), 0.75, float(spec[3]), float(spec[4]), Color(0.98, 0.96, 0.92, float(spec[5])), -0.65, 0.244, 0.530)
+
+
+func play_floop_hammer_vfx(is_player: bool, lane_idx: int, impact_cb: Callable = Callable()) -> void:
+	## Spawns Unity Hammer.prefab (3D wooden mallet + Take 001_31 smash anim + Hammer.wav + smoke puffs).
+	var anchor := get_lane_anchor(is_player, lane_idx)
+	if anchor == null:
+		if impact_cb.is_valid():
+			impact_cb.call()
+		return
+	var holder := anchor.get_node_or_null("CreatureAnchor") as Node3D
+	if holder == null:
+		if impact_cb.is_valid():
+			impact_cb.call()
+		return
+
+	if not _scene_cache.has(HAMMER_PROP_PATH) and ResourceLoader.exists(HAMMER_PROP_PATH):
+		_scene_cache[HAMMER_PROP_PATH] = load(HAMMER_PROP_PATH)
+	var h_scene := _scene_cache.get(HAMMER_PROP_PATH, null) as PackedScene
+	if h_scene:
+		var inst := h_scene.instantiate() as Node3D
+		if inst:
+			inst.name = "HammerPropFX"
+			inst.scale = Vector3(0.05, 0.05, 0.05)
+			inst.position = Vector3.ZERO
+			inst.rotation_degrees = Vector3(0.0, -90.0 if is_player else 90.0, 0.0)
+			holder.add_child(inst)
+			var ap := inst.find_child("AnimationPlayer", true, false) as AnimationPlayer
+			if ap:
+				var anim_list := ap.get_animation_list()
+				if not anim_list.is_empty():
+					ap.play(anim_list[0])
+			var inst_id := inst.get_instance_id()
+			# Unity Hammer.prefab Step 1 burst (t=0.50s) where hammer pops in from (-4, 4, -4)
+			var t_step1 := get_tree().create_timer(0.50)
+			t_step1.timeout.connect(func():
+				if not is_inside_tree():
+					return
+				var n := instance_from_id(inst_id) as Node3D
+				if is_instance_valid(n):
+					_spawn_hammer_step1_fx(n)
+			)
+			var t_clean := get_tree().create_timer(2.05)
+			t_clean.timeout.connect(func():
+				var n := instance_from_id(inst_id) as Node
+				if is_instance_valid(n):
+					n.queue_free()
+			)
+
+	# Unity Hammer.prefab CWFXSoundSequencer fires Hammer.wav at t=1.0s (exact mallet impact frame)
+	var holder_id := holder.get_instance_id()
+	var t_hit := get_tree().create_timer(1.02)
+	t_hit.timeout.connect(func():
+		if not is_inside_tree():
+			return
+		if Audio and ResourceLoader.exists(SFX_HAMMER_PATH):
+			Audio.play_sfx(load(SFX_HAMMER_PATH), -2.5)
+		var h_node := instance_from_id(holder_id) as Node3D
+		if is_instance_valid(h_node):
+			_spawn_hammer_impact_puffs(h_node)
+		shake_duel_camera(is_player, 0.35)
+		animate_creature_hit(is_player, lane_idx, true)
+		if impact_cb.is_valid():
+			impact_cb.call()
+	)
+
+
+func _spawn_hammer_step1_fx(hammer_root: Node3D) -> void:
+	## Matches Hammer.prefab Step 1 (t=0.5s): FX_Floop_Step1_Glow + RayBeam + Smoke at (-4, 4, -4) local.
+	var origin := Vector3(-4.0, 4.0, -4.0)
+	if ResourceLoader.exists(FX_GLOW_BALL_TEX):
+		var glow_tex := load(FX_GLOW_BALL_TEX) as Texture2D
+		if glow_tex:
+			var g := Sprite3D.new()
+			g.texture = glow_tex
+			g.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			g.no_depth_test = true
+			g.render_priority = 6
+			g.pixel_size = 2.6 / maxf(1.0, float(glow_tex.get_height()))
+			g.position = origin
+			g.modulate = Color(1.0, 0.94, 0.72, 0.85)
+			hammer_root.add_child(g)
+			var gid := g.get_instance_id()
+			var tw := create_tween()
+			tw.tween_property(g, "scale", Vector3(1.5, 1.5, 1.5), 0.22)
+			tw.parallel().tween_property(g, "modulate:a", 0.0, 0.22)
+			tw.tween_callback(func():
+				var n := instance_from_id(gid) as Node
+				if is_instance_valid(n):
+					n.queue_free()
+			)
+	var smoke_path := FX_HIT_IMPACT_TEX if ResourceLoader.exists(FX_HIT_IMPACT_TEX) else FX_SMOKE_GREY_TEX
+	if ResourceLoader.exists(smoke_path):
+		var stex := load(smoke_path) as Texture2D
+		if stex:
+			for i in range(3):
+				var sp := Sprite3D.new()
+				sp.texture = stex
+				sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+				sp.no_depth_test = true
+				sp.render_priority = 6
+				sp.pixel_size = 1.6 / maxf(1.0, float(stex.get_height()))
+				var ang := float(i) * (TAU / 3.0) + 0.3
+				sp.position = origin + Vector3(cos(ang) * 0.8, 0.5, sin(ang) * 0.8)
+				sp.modulate = Color(1.0, 0.98, 0.92, 0.82)
+				hammer_root.add_child(sp)
+				var spid := sp.get_instance_id()
+				var tw := create_tween()
+				tw.set_parallel(true)
+				tw.tween_property(sp, "position", sp.position + Vector3(cos(ang) * 1.4, 0.8, sin(ang) * 1.4), 0.35)
+				tw.tween_property(sp, "scale", Vector3(1.4, 1.4, 1.4), 0.35)
+				tw.tween_property(sp, "modulate:a", 0.0, 0.35)
+				tw.chain().tween_callback(func():
+					var n := instance_from_id(spid) as Node
+					if is_instance_valid(n):
+						n.queue_free()
+				)
+
+
+func _spawn_hammer_impact_puffs(holder: Node3D) -> void:
+	## Matches Hammer.prefab Step 2 (t=1.0s): HitImpactStamp1 (smoke), HitImpactStamp2 (flash), HitImpactStamp3 (ring).
+	for stamp_path in [FX_HIT_IMPACT2_TEX, FX_HIT_IMPACT3_TEX]:
+		if ResourceLoader.exists(stamp_path):
+			var itex := load(stamp_path) as Texture2D
+			if itex:
+				var imp := Sprite3D.new()
+				imp.texture = itex
+				imp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+				imp.no_depth_test = true
+				imp.render_priority = 8
+				imp.pixel_size = 0.24 / maxf(1.0, float(itex.get_height()))
+				imp.position = Vector3(0.0, 0.08, 0.0)
+				imp.scale = Vector3(0.75, 0.75, 0.75)
+				imp.modulate = Color(1.0, 0.96, 0.85, 0.95)
+				holder.add_child(imp)
+				var imp_id := imp.get_instance_id()
+				var twi := create_tween()
+				twi.set_parallel(true)
+				twi.tween_property(imp, "scale", Vector3(1.45, 1.45, 1.45), 0.16)
+				twi.tween_property(imp, "modulate:a", 0.0, 0.16)
+				twi.chain().tween_callback(func():
+					var n := instance_from_id(imp_id) as Node
+					if is_instance_valid(n):
+						n.queue_free()
+				)
+	var puff_path := FX_HIT_IMPACT_TEX if ResourceLoader.exists(FX_HIT_IMPACT_TEX) else FX_SMOKE_GREY_TEX
+	if not ResourceLoader.exists(puff_path):
+		return
+	var tex := load(puff_path) as Texture2D
+	if tex == null:
+		return
+	for i in range(4):
+		var sp := Sprite3D.new()
+		sp.texture = tex
+		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sp.no_depth_test = true
+		sp.render_priority = 7
+		sp.pixel_size = 0.22 / maxf(1.0, float(tex.get_height()))
+		var angle := float(i) * (TAU / 4.0) + 0.4
+		sp.position = Vector3(cos(angle) * 0.08, 0.10, sin(angle) * 0.08)
+		sp.scale = Vector3(0.45, 0.45, 0.45)
+		sp.modulate = Color(1.0, 0.96, 0.88, 0.92)
+		holder.add_child(sp)
+		var sp_id := sp.get_instance_id()
+		var tw := create_tween()
+		tw.set_parallel(true)
+		tw.tween_property(sp, "position", sp.position + Vector3(cos(angle) * 0.16, 0.12, sin(angle) * 0.16), 0.36).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_property(sp, "scale", Vector3(1.15, 1.15, 1.15), 0.36)
+		tw.tween_property(sp, "modulate:a", 0.0, 0.30).set_delay(0.10)
+		tw.chain().tween_callback(func():
+			var n := instance_from_id(sp_id) as Node
+			if is_instance_valid(n):
+				n.queue_free()
+		)
+
+
+func play_floop_persistent_lock_vfx(is_player: bool, lane_idx: int, context: String, fx_name: String) -> void:
+	## Spawns Unity persistent Lock VFX (FX_Battle_FallAsleep / FX_Battle_Floop_Protection / FX_Battle_Floop_Helpless)
+	## above the creature's FLOOP pad with red skull padlock + pulsing additive pink aura + smoke burst + SFX.
+	clear_persistent_status_vfx(is_player, lane_idx, context)
+	var anchor := get_lane_anchor(is_player, lane_idx)
+	if anchor == null:
+		return
+
+	var sfx_path := SFX_FALL_ASLEEP_PATH
+	var pulse_tint := Color(1.0, 0.22, 0.46, 0.55)
+	match fx_name:
+		"FX_Battle_Floop_Protection":
+			sfx_path = "res://assets/audio/sfx/FX_Battle_Protection.wav"
+			pulse_tint = Color(0.35, 0.78, 1.0, 0.55)
+		"FX_Battle_Floop_Helpless":
+			sfx_path = "res://assets/audio/sfx/FX_Battle_Helpless.wav"
+			pulse_tint = Color(1.0, 0.42, 0.25, 0.55)
+	if Audio and ResourceLoader.exists(sfx_path):
+		Audio.play_sfx(load(sfx_path), -3.0)
+
+	var pad := anchor.get_node_or_null("FloopPad") as Node3D
+	var host := pad if pad != null else (anchor.get_node_or_null("CreatureAnchor") as Node3D)
+	if host == null:
+		return
+
+	var key := "%s_%d_%s" % ["p" if is_player else "o", lane_idx, context]
+	var vfx_root := Node3D.new()
+	vfx_root.name = "PersistentStatusVFX_%s" % context
+	vfx_root.position = Vector3(-0.025 if is_player else 0.045, 0.148, 0.0)
+	vfx_root.rotation_degrees = Vector3(0.0, 90.0 if is_player else -90.0, 0.0)
+	host.add_child(vfx_root)
+	_persistent_status_vfx[key] = vfx_root
+
+	# Burst smoke behind the padlock on application (FX_Battle_FallAsleep FX_Smoke)
+	if ResourceLoader.exists(FX_SMOKE_GREY_TEX):
+		var smoke_tex := load(FX_SMOKE_GREY_TEX) as Texture2D
+		if smoke_tex:
+			for s_i in range(4):
+				var sm := Sprite3D.new()
+				sm.texture = smoke_tex
+				sm.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+				sm.no_depth_test = false
+				sm.render_priority = 4
+				sm.pixel_size = 0.14 / maxf(1.0, float(smoke_tex.get_height()))
+				var ang := float(s_i) * (TAU / 4.0) + 0.3
+				sm.position = Vector3(cos(ang) * 0.03, 0.02, sin(ang) * 0.03)
+				sm.modulate = Color(0.85, 0.75, 0.80, 0.75)
+				vfx_root.add_child(sm)
+				var sm_id := sm.get_instance_id()
+				var tw_s := create_tween()
+				tw_s.set_parallel(true)
+				tw_s.tween_property(sm, "position", sm.position + Vector3(cos(ang) * 0.08, 0.08, sin(ang) * 0.08), 0.45)
+				tw_s.tween_property(sm, "modulate:a", 0.0, 0.40).set_delay(0.08)
+				tw_s.chain().tween_callback(func():
+					var n := instance_from_id(sm_id) as Node
+					if is_instance_valid(n):
+						n.queue_free()
+				)
+
+	if not _scene_cache.has(LOCK_PROP_PATH) and ResourceLoader.exists(LOCK_PROP_PATH):
+		_scene_cache[LOCK_PROP_PATH] = load(LOCK_PROP_PATH)
+	var lock_scene := _scene_cache.get(LOCK_PROP_PATH, null) as PackedScene
+	if lock_scene:
+		# Base crisp unlit padlock (Unity FX_Lock startSize=0.12 * WORLD_SCALE(0.05) = 0.0060)
+		var base_lock := lock_scene.instantiate() as Node3D
+		if base_lock:
+			base_lock.scale = Vector3(0.0060, 0.0060, 0.0060)
+			base_lock.rotation_degrees.x = -14.0
+			vfx_root.add_child(base_lock)
+		# Translucent additive pulsing outer padlock + pink halo aura (Unity FX_Lock_Pulsing startSize=0.15 * 0.05 = 0.0075)
+		var pulse_lock := lock_scene.instantiate() as Node3D
+		if pulse_lock:
+			pulse_lock.scale = Vector3(0.0074, 0.0074, 0.0074)
+			pulse_lock.rotation_degrees.x = -14.0
+			var pmat := StandardMaterial3D.new()
+			pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			pmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			pmat.no_depth_test = false
+			pmat.render_priority = 4
+			if ResourceLoader.exists(FX_LOCK_TEX):
+				pmat.albedo_texture = load(FX_LOCK_TEX)
+			pmat.albedo_color = Color(pulse_tint.r, pulse_tint.g * 0.25, pulse_tint.b * 0.52, 0.24)
+			var stack: Array[Node] = [pulse_lock]
+			while not stack.is_empty():
+				var cur: Node = stack.pop_back()
+				if cur is MeshInstance3D:
+					(cur as MeshInstance3D).material_override = pmat
+				for ch in cur.get_children():
+					stack.append(ch)
+			vfx_root.add_child(pulse_lock)
+			var tw_p := create_tween().bind_node(vfx_root).set_loops()
+			tw_p.tween_property(pmat, "albedo_color:a", 0.44, 0.48).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			tw_p.parallel().tween_property(pulse_lock, "scale", Vector3(0.0086, 0.0086, 0.0086), 0.48)
+			tw_p.tween_property(pmat, "albedo_color:a", 0.18, 0.48).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			tw_p.parallel().tween_property(pulse_lock, "scale", Vector3(0.0074, 0.0074, 0.0074), 0.48)
+
+
+func clear_persistent_status_vfx(is_player: bool, lane_idx: int, context: String = "") -> void:
+	var prefix := "%s_%d_" % ["p" if is_player else "o", lane_idx]
+	if context != "":
+		var full_key := prefix + context
+		var n = _persistent_status_vfx.get(full_key, null)
+		if is_instance_valid(n):
+			(n as Node).queue_free()
+		_persistent_status_vfx.erase(full_key)
+		return
+	var to_erase: Array[String] = []
+	for k in _persistent_status_vfx.keys():
+		if str(k).begins_with(prefix):
+			var n = _persistent_status_vfx[k]
+			if is_instance_valid(n):
+				(n as Node).queue_free()
+			to_erase.append(str(k))
+	for k in to_erase:
+		_persistent_status_vfx.erase(k)
+
+
+func play_floop_hero_damage_vfx(target_is_player: bool) -> void:
+	if Audio and ResourceLoader.exists(SFX_DAMAGE_BURST_PATH):
+		Audio.play_sfx(load(SFX_DAMAGE_BURST_PATH), -3.0)
+	shake_duel_camera(target_is_player, 0.40)
+
+
+func play_floop_aux_vfx(is_player: bool, lane_idx: int, fx_name: String) -> void:
+	match fx_name:
+		"FX_GUI_ActionPointUp", "FX_GUI_MagicEnergy", "FX_GUI_Spell_BriefPower":
+			var mp_sfx := "res://assets/audio/sfx/FX_GUI_MagicEnergy.wav" if ResourceLoader.exists("res://assets/audio/sfx/FX_GUI_MagicEnergy.wav") else "res://assets/audio/sfx/SFX_PointRefill.wav"
+			if Audio and ResourceLoader.exists(mp_sfx):
+				Audio.play_sfx(load(mp_sfx), -3.0)
+		"FX_GUI_ActionPointDown":
+			if Audio and ResourceLoader.exists("res://assets/audio/sfx/FX_Battle_DefenseDown.wav"):
+				Audio.play_sfx(load("res://assets/audio/sfx/FX_Battle_DefenseDown.wav"), -3.0)
+		"FX_Battle_Spell_DarkPortal", "FX_RezOut", "FX_Battle_Spell_Teleport", "FX_Battle_Spell_PortalToNowhere":
+			if Audio and ResourceLoader.exists(SFX_DEREZ_PATH):
+				Audio.play_sfx(load(SFX_DEREZ_PATH), -3.0)
+		"FX_Battle_Spell_SpiritTorch":
+			if Audio and ResourceLoader.exists("res://assets/audio/sfx/FX_Battle_BlockSummon.wav"):
+				Audio.play_sfx(load("res://assets/audio/sfx/FX_Battle_BlockSummon.wav"), -3.0)
+		_:
+			var anchor := get_lane_anchor(is_player, lane_idx)
+			if anchor != null and fx_name != "":
+				play_floop_swirl_vfx(is_player, lane_idx, Color(0.9, 0.9, 1.0, 0.35))
 
 
 func animate_creature_lunge(is_player: bool, lane_idx: int) -> void:
@@ -1443,6 +1919,7 @@ func despawn_lane_entity_animated(is_player: bool, lane_idx: int, is_building: b
 	if not is_building:
 		_creature_heights.erase(key)
 		set_lane_flooped(is_player, lane_idx, false, false)
+		clear_persistent_status_vfx(is_player, lane_idx)
 	_entity_meta.erase("%s_%s" % [key, "b" if is_building else "c"])
 
 	var body := _get_entity_body(is_player, lane_idx, is_building)
@@ -2809,15 +3286,16 @@ func focus_floop_action(is_player: bool, lane_idx: int, is_building: bool = fals
 	var p := sub.global_position if sub else anchor.global_position
 	# CWFloopActionManager FloopCameraTrigger + ToFloopAction:
 	# swirl phase frames creature & FLOOP pad closely; stat buff phase tilts up gently with headroom under top banner.
-	var cam_pos := p + (Vector3(-0.74, 0.70, 0.0) if target_offset else FLOOP_CAMERA_OFFSET)
-	var look_pos := p + (Vector3(-0.04, 0.16, 0.0) if target_offset else Vector3(-0.10, 0.10, 0.0))
+	# Matches BattleScene.unity CWFloopActionManager floopCameraOffsetX=13(0.65), Y=20(1.00), TargetOffsetY=8.3(0.415)
+	var cam_pos := p + (Vector3(-0.65, 1.00, 0.0) if target_offset else FLOOP_CAMERA_OFFSET)
+	var look_pos := p + (Vector3(0.0, 0.415, 0.0) if target_offset else Vector3(-0.10, 0.10, 0.0))
 	if _cam_tween and _cam_tween.is_running():
 		_cam_tween.kill()
 	var start_pos := _cam_pos
 	var start_look := _cam_look
 	var start_fov := camera.fov if camera else 60.0
 	var pos_dur := maxf(0.01, duration)
-	var look_dur := maxf(pos_dur, 0.50 if duration >= 0.15 else duration)
+	var look_dur := maxf(pos_dur, 0.22 if duration >= 0.15 else duration)
 	_cam_tween = create_tween()
 	_cam_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_cam_tween.tween_method(func(elapsed: float) -> void:

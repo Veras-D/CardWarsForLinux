@@ -511,7 +511,15 @@ func execute_card_script(
 						count += 1
 			_log("Floop: %d enemy creature(s) suffered -%d ATK!" % [count, debuff])
 
-		"ATKPenaltySacrifice", "LowerAllATKSacrifice":
+		"ATKPenaltySacrifice":
+			var debuff = val1 if val1 > 0 else 3
+			var opp = _get_opposing_lane(source_lane)
+			if opp and opp.has_creature:
+				opp.modify_atk(-debuff)
+			_sacrifice_creature(source_lane)
+			_log("Floop: Sacrificed %s to lower opposing creature's ATK by %d!" % [card_name, debuff])
+
+		"LowerAllATKSacrifice":
 			var debuff = val1 if val1 > 0 else 3
 			for opp in (_get_opponent_lanes() if is_player else _get_player_lanes()):
 				if opp.has_creature:
@@ -975,7 +983,7 @@ func execute_card_script(
 		"BlockFloop", "BlockFloopTarget":
 			var opp = _get_opposing_lane(source_lane)
 			if opp and opp.has_creature:
-				opp.set_flooped(true)
+				opp.set_floop_blocked(true)
 				_log("Floop: Froze opposing creature's Floop ability!")
 
 		"BlockSummon":

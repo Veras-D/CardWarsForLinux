@@ -373,7 +373,7 @@ func cast_spell(spell_data: Dictionary, target_lane: LaneSlot = null, is_player:
 			# Field of Nightmares: Froze target creature's Floop
 			if target_lane and target_lane.has_creature:
 				var c_name = target_lane.creature_data.get("name", "Creature")
-				target_lane.set_flooped(true)
+				target_lane.set_floop_blocked(true)
 				result.message = "Froze %s's Floop ability!" % c_name
 
 		"DisableLane":

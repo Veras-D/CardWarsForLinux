@@ -30,6 +30,7 @@ var map_regions_list: Array[Dictionary] = []
 var fc_map_regions_list: Array[Dictionary] = []
 var daily_dungeons_list: Array[Dictionary] = []
 var dungeon_stages_db: Dictionary = {}
+var floop_actions_db: Dictionary = {}
 var elfisto_rounds_list: Array[Dictionary] = []
 var card_box_tiers: Array[Dictionary] = []
 var card_box_max_capacity: int = 500
@@ -84,6 +85,7 @@ func load_blueprints() -> void:
 	_load_card_box()
 	_load_iap()
 	_load_battle_meshes()
+	_load_floop_actions()
 	all_cards_list.clear()
 	all_cards_list.append_array(creatures_list)
 	all_cards_list.append_array(spells_list)
@@ -274,6 +276,8 @@ func _parse_card(data: Dictionary, card_type: String) -> Dictionary:
 		"floop_cost": int(data.get("FloopCost", "0")),
 		"ability_type": data.get("AbilityType", "NONE"),
 		"script_name": data.get("ScriptName", ""),
+		"viz_override": str(data.get("VizOverride", "")).strip_edges(),
+		"script_viz_name": str(data.get("VizOverride", "")).strip_edges() if str(data.get("VizOverride", "")).strip_edges() != "" else str(data.get("ScriptName", "")),
 		"val1": val1,
 		"val2": val2,
 		"sale_price": int(data.get("BaseSalePrice", "0")),
@@ -298,6 +302,24 @@ func localize(key: String, val1: String = "", val2: String = "") -> String:
 
 func get_card(id: String) -> Dictionary:
 	return cards_db.get(id, {})
+
+func _load_floop_actions() -> void:
+	floop_actions_db.clear()
+	var path = "res://data/db_FloopActions.json"
+	if not FileAccess.file_exists(path):
+		return
+	var file = FileAccess.open(path, FileAccess.READ)
+	var json = JSON.new()
+	if json.parse(file.get_as_text()) != OK or typeof(json.data) != TYPE_ARRAY:
+		return
+	for item in json.data:
+		if typeof(item) == TYPE_DICTIONARY:
+			var action_id := str(item.get("FloopActionID", "")).strip_edges()
+			if action_id != "" and not floop_actions_db.has(action_id):
+				floop_actions_db[action_id] = item
+
+func get_floop_action(action_id: String) -> Dictionary:
+	return floop_actions_db.get(action_id, {})
 
 func get_leader(character_or_leader_id: String) -> Dictionary:
 	return leaders_db.get(character_or_leader_id, {})
