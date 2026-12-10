@@ -17,6 +17,7 @@ signal ability_confirmed
 signal ability_cancelled
 signal info_dismissed
 signal loot_collect_tapped
+signal hand_zoom_closed
 
 const FONT_MAIN: FontFile = preload("res://assets/fonts/KBPlanetEarth.ttf")
 const CardViewScene: PackedScene = preload("res://scenes/components/CardView.tscn")
@@ -148,6 +149,14 @@ var _ac_yes_btn: Button = null
 var _ac_no_btn: Button = null
 var _ac_cost_orb: TextureRect = null
 var _ac_cost_lbl: Label = null
+
+const HAND_ZOOM_SIZE := Vector2(432.0, 612.0)
+const HAND_ZOOM_DURATION := 0.2
+var _hand_zoom_overlay: Control = null
+var _hand_zoom_holder: Control = null
+var _hand_zoom_tween: Tween = null
+var _hand_zoom_tweening: bool = false
+var _hand_zoom_source: Control = null
 var _ab_tween: Tween = null
 var _ac_tween: Tween = null
 var _ab_closing: bool = false
@@ -248,7 +257,11 @@ func _ready() -> void:
 
 
 func is_any_modal_open() -> bool:
-	return quest_modal.visible or discard_modal.visible or leave_modal.visible or magic_warn_modal.visible or (replace_modal != null and replace_modal.visible) or (_ability_confirm_bar != null and _ability_confirm_bar.visible) or (_ability_banner != null and _ability_banner.visible)
+	return quest_modal.visible or discard_modal.visible or leave_modal.visible or magic_warn_modal.visible or (replace_modal != null and replace_modal.visible) or is_hand_zoom_open()
+
+
+func is_hand_zoom_open() -> bool:
+	return _hand_zoom_overlay != null and _hand_zoom_overlay.visible or (_ability_confirm_bar != null and _ability_confirm_bar.visible) or (_ability_banner != null and _ability_banner.visible)
 
 
 func is_fullscreen_modal_open() -> bool:
@@ -293,6 +306,7 @@ func close_all_modals() -> void:
 	magic_warn_modal.visible = false
 	if replace_modal:
 		replace_modal.visible = false
+	close_hand_card_zoom(false)
 	dismiss_inspection(false)
 	modal_closed.emit()
 
@@ -1608,3 +1622,163 @@ func show_loot_collect_banner(visible_flag: bool) -> void:
 		_loot_collect_pulse_tw = create_tween().set_loops()
 		_loot_collect_pulse_tw.tween_property(_loot_collect_lbl, "modulate:a", 0.55, 0.55).set_trans(Tween.TRANS_SINE)
 		_loot_collect_pulse_tw.tween_property(_loot_collect_lbl, "modulate:a", 1.0, 0.55).set_trans(Tween.TRANS_SINE)
+
+
+func _ensure_hand_zoom_ui() -> void:
+	if _hand_zoom_overlay != null:
+		return
+	_hand_zoom_overlay = Control.new()
+	_hand_zoom_overlay.name = "HandCardZoomOverlay"
+	_hand_zoom_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hand_zoom_overlay.z_index = 40
+	_hand_zoom_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_hand_zoom_overlay.visible = false
+	_hand_zoom_overlay.gui_input.connect(_on_hand_zoom_gui_input)
+	add_child(_hand_zoom_overlay)
+
+	_hand_zoom_holder = Control.new()
+	_hand_zoom_holder.name = "C_1_ZoomCard"
+	_hand_zoom_holder.size = HAND_ZOOM_SIZE
+	_hand_zoom_holder.pivot_offset = HAND_ZOOM_SIZE * 0.5
+	_hand_zoom_holder.mouse_filter = Control.MOUSE_FILTER_STOP
+	_hand_zoom_holder.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_hand_zoom_holder.gui_input.connect(_on_hand_zoom_gui_input)
+	_hand_zoom_overlay.add_child(_hand_zoom_holder)
+
+
+func _input(event: InputEvent) -> void:
+	if is_hand_zoom_open() and event.is_action_pressed("ui_cancel"):
+		close_hand_card_zoom(true)
+		get_viewport().set_input_as_handled()
+
+
+func _on_hand_zoom_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT:
+			close_hand_card_zoom(true)
+			get_viewport().set_input_as_handled()
+
+
+func _unity_ease_in_out(t: float) -> float:
+	var c := clampf(t, 0.0, 1.0)
+	return c - sin(c * TAU) / TAU
+
+
+func _get_hand_card_zoom_transform(src: Control) -> Dictionary:
+	var overlay_sz := _hand_zoom_overlay.size if _hand_zoom_overlay.size != Vector2.ZERO else get_viewport_rect().size
+	if overlay_sz == Vector2.ZERO:
+		overlay_sz = Vector2(1280.0, 720.0)
+	if src == null or not is_instance_valid(src) or not src.is_inside_tree():
+		return {
+			"pos": overlay_sz * 0.5 - HAND_ZOOM_SIZE * 0.5,
+			"scale": Vector2(0.35, 0.35),
+		}
+	var src_xf: Transform2D = src.get_global_transform_with_canvas()
+	var ov_inv: Transform2D = _hand_zoom_overlay.get_global_transform_with_canvas().affine_inverse()
+	var local_tl: Vector2 = ov_inv * (src_xf * Vector2.ZERO)
+	var local_br: Vector2 = ov_inv * (src_xf * src.size)
+	var local_center: Vector2 = (local_tl + local_br) * 0.5
+	var local_size: Vector2 = (local_br - local_tl).abs()
+	var sx := maxf(0.1, local_size.x / HAND_ZOOM_SIZE.x)
+	var sy := maxf(0.1, local_size.y / HAND_ZOOM_SIZE.y)
+	return {
+		"pos": local_center - HAND_ZOOM_SIZE * 0.5,
+		"scale": Vector2(sx, sy),
+	}
+
+
+func open_hand_card_zoom(card_data: Dictionary, source_card: Control = null) -> void:
+	if card_data.is_empty():
+		return
+	_ensure_hand_zoom_ui()
+	if _hand_zoom_tween and _hand_zoom_tween.is_valid():
+		_hand_zoom_tween.kill()
+		_hand_zoom_tween = null
+
+	for ch in _hand_zoom_holder.get_children():
+		_hand_zoom_holder.remove_child(ch)
+		ch.queue_free()
+
+	var cv := CardViewScene.instantiate() as CardView
+	cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cv.position = Vector2.ZERO
+	_hand_zoom_holder.add_child(cv)
+	cv.render_card_at_size(card_data, HAND_ZOOM_SIZE)
+
+	_hand_zoom_source = source_card
+	var overlay_sz := _hand_zoom_overlay.size if _hand_zoom_overlay.size != Vector2.ZERO else get_viewport_rect().size
+	if overlay_sz == Vector2.ZERO:
+		overlay_sz = Vector2(1280.0, 720.0)
+	var target_pos := overlay_sz * 0.5 - HAND_ZOOM_SIZE * 0.5
+	var target_scale := Vector2.ONE
+
+	var from_tf := _get_hand_card_zoom_transform(source_card)
+	var start_pos: Vector2 = from_tf["pos"]
+	var start_scale: Vector2 = from_tf["scale"]
+
+	_hand_zoom_overlay.visible = true
+	_hand_zoom_holder.visible = true
+	_hand_zoom_holder.position = start_pos
+	_hand_zoom_holder.scale = start_scale
+	_hand_zoom_tweening = true
+
+	_hand_zoom_tween = create_tween()
+	_hand_zoom_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_hand_zoom_tween.tween_method(func(raw_t: float):
+		var f := _unity_ease_in_out(raw_t)
+		_hand_zoom_holder.position = start_pos.lerp(target_pos, f)
+		_hand_zoom_holder.scale = start_scale.lerp(target_scale, f)
+	, 0.0, 1.0, HAND_ZOOM_DURATION)
+	_hand_zoom_tween.tween_callback(func():
+		_hand_zoom_holder.position = target_pos
+		_hand_zoom_holder.scale = target_scale
+		_hand_zoom_tween = null
+		_hand_zoom_tweening = false
+	)
+
+
+func close_hand_card_zoom(animated: bool = true) -> void:
+	if _hand_zoom_overlay == null or not _hand_zoom_overlay.visible:
+		return
+	if animated and _hand_zoom_tweening:
+		return
+	if _hand_zoom_tween and _hand_zoom_tween.is_valid():
+		_hand_zoom_tween.kill()
+		_hand_zoom_tween = null
+
+	if not animated:
+		_hand_zoom_tweening = false
+		_hand_zoom_overlay.visible = false
+		_hand_zoom_source = null
+		if _hand_zoom_holder:
+			for ch in _hand_zoom_holder.get_children():
+				_hand_zoom_holder.remove_child(ch)
+				ch.queue_free()
+		return
+
+	var end_tf := _get_hand_card_zoom_transform(_hand_zoom_source)
+	var end_pos: Vector2 = end_tf["pos"]
+	var end_scale: Vector2 = end_tf["scale"]
+	var start_pos: Vector2 = _hand_zoom_holder.position
+	var start_scale: Vector2 = _hand_zoom_holder.scale
+	_hand_zoom_tweening = true
+
+	_hand_zoom_tween = create_tween()
+	_hand_zoom_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_hand_zoom_tween.tween_method(func(raw_t: float):
+		var f := _unity_ease_in_out(raw_t)
+		_hand_zoom_holder.position = start_pos.lerp(end_pos, f)
+		_hand_zoom_holder.scale = start_scale.lerp(end_scale, f)
+	, 0.0, 1.0, HAND_ZOOM_DURATION)
+	_hand_zoom_tween.tween_callback(func():
+		_hand_zoom_tween = null
+		_hand_zoom_tweening = false
+		if _hand_zoom_overlay:
+			_hand_zoom_overlay.visible = false
+		if _hand_zoom_holder:
+			for ch in _hand_zoom_holder.get_children():
+				_hand_zoom_holder.remove_child(ch)
+				ch.queue_free()
+		_hand_zoom_source = null
+		hand_zoom_closed.emit()
+	)

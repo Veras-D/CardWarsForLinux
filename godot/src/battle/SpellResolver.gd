@@ -388,10 +388,13 @@ func cast_spell(spell_data: Dictionary, target_lane: LaneSlot = null, is_player:
 				var c_data = target_lane.creature_data.duplicate(true)
 				target_lane.clear_slot()
 				if is_player and "hand_container" in battle_controller:
-					var card_scene = preload("res://scenes/components/CardView.tscn").instantiate()
-					battle_controller.hand_container.add_child(card_scene)
-					card_scene.render_card(c_data)
-					card_scene.card_clicked.connect(battle_controller._on_hand_card_clicked)
+					if battle_controller.has_method("add_card_to_hand"):
+						battle_controller.add_card_to_hand(c_data)
+					else:
+						var card_scene = preload("res://scenes/components/CardView.tscn").instantiate()
+						battle_controller.hand_container.add_child(card_scene)
+						card_scene.render_card(c_data)
+						card_scene.card_clicked.connect(battle_controller._on_hand_card_clicked)
 				result.message = "Returned %s to hand!" % c_name
 
 		"DestroyEntityForCards":

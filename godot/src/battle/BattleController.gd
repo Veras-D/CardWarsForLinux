@@ -41,6 +41,7 @@ const SFX_BATTLE_DAMAGE_CRIT_PATH := "res://assets/audio/sfx/FX_BattleRing_Damag
 const SFX_BATTLE_DAMAGE_BLOCK_PATH := "res://assets/audio/sfx/FX_BattleRing_Damage_Block.wav"
 const SFX_CARD_PICK_PATH := "res://assets/audio/sfx/Card_Pick.wav"
 const SFX_CARD_DRAG_PATH := "res://assets/audio/sfx/Card_Double_Click.wav"
+const SFX_CARD_ZOOM_PATH := "res://assets/audio/sfx/Card_Double_Click.wav"
 const SFX_CARD_HIGHLIGHT_PATH := "res://assets/audio/sfx/SFX_HighlightLand.wav"
 const SFX_CARD_WRONG_LANE_PATH := "res://assets/audio/sfx/WrongLane.wav"
 const SFX_CARD_PLACE_PATH := "res://assets/audio/sfx/CardMove.wav"
@@ -173,6 +174,8 @@ var _drag_start_pos: Vector2 = Vector2.ZERO
 var _drag_ghost_2d: CardView = null
 var _drag_hover_state: Array = [false, false, -2] # [over_board, is_player, lane_idx]
 var _pick_sfx_played_on_press: bool = false
+var _press_started_selected: bool = false
+var _hand_scale_tweens: Dictionary = {}
 var _pending_replace_card_view: CardView = null
 var _pending_replace_lane: LaneSlot = null
 var _pending_replace_card_data: Dictionary = {}
@@ -594,7 +597,74 @@ func add_card_to_hand(card_data: Dictionary) -> void:
 	_layout_hand_cards()
 
 
-func _layout_hand_cards() -> void:
+func _eval_hand_select_curve(t: float) -> float:
+	## Exact Unity BattleScene &6367 TweenScale bounce curve (0.4s):
+	## [(0,0), (0.2,1.5), (0.4,0.5), (0.6,1.25), (0.8,0.75), (1.0,1.0)] with smooth zero-slope segments.
+	const KEYS := [
+		[0.0, 0.0],
+		[0.2, 1.5],
+		[0.4, 0.5],
+		[0.6, 1.25],
+		[0.8, 0.75],
+		[1.0, 1.0],
+	]
+	var c := clampf(t, 0.0, 1.0)
+	for idx in range(KEYS.size() - 1):
+		var t0: float = KEYS[idx][0]
+		var t1: float = KEYS[idx + 1][0]
+		if c <= t1 or idx == KEYS.size() - 2:
+			var u := clampf((c - t0) / maxf(0.0001, t1 - t0), 0.0, 1.0)
+			var h := u * u * (3.0 - 2.0 * u)
+			return lerpf(KEYS[idx][1], KEYS[idx + 1][1], h)
+	return 1.0
+
+
+func _animate_hand_card_scale(card: Control, target_scale: Vector2, is_selecting: bool, animate: bool) -> void:
+	if card == null or not is_instance_valid(card):
+		return
+	var cid := card.get_instance_id()
+	var prev_tw: Variant = _hand_scale_tweens.get(cid, null)
+	if not animate:
+		if prev_tw is Tween and (prev_tw as Tween).is_valid():
+			(prev_tw as Tween).kill()
+		_hand_scale_tweens.erase(cid)
+		card.set_meta("target_hand_scale", target_scale)
+		card.scale = target_scale
+		return
+
+	var prev_target: Variant = card.get_meta("target_hand_scale", Vector2.ZERO)
+	if prev_tw is Tween and (prev_tw as Tween).is_valid() and prev_target is Vector2 and (prev_target as Vector2).is_equal_approx(target_scale):
+		return
+
+	if prev_tw is Tween and (prev_tw as Tween).is_valid():
+		(prev_tw as Tween).kill()
+	_hand_scale_tweens.erase(cid)
+	card.set_meta("target_hand_scale", target_scale)
+
+	if card.scale.is_equal_approx(target_scale):
+		card.scale = target_scale
+		return
+
+	var tw := create_tween()
+	_hand_scale_tweens[cid] = tw
+	if is_selecting:
+		var start_scale := card.scale
+		tw.tween_method(func(raw_t: float):
+			if not is_instance_valid(card):
+				return
+			var f := _eval_hand_select_curve(raw_t)
+			card.scale = start_scale + (target_scale - start_scale) * f
+		, 0.0, 1.0, 0.4)
+	else:
+		tw.tween_property(card, "scale", target_scale, 0.1).set_trans(Tween.TRANS_LINEAR)
+	tw.tween_callback(func():
+		_hand_scale_tweens.erase(cid)
+		if is_instance_valid(card):
+			card.scale = target_scale
+	)
+
+
+func _layout_hand_cards(animate: bool = false) -> void:
 	if hand_container == null:
 		return
 	var cards: Array[Control] = []
@@ -605,25 +675,27 @@ func _layout_hand_cards() -> void:
 	if count == 0:
 		return
 	const CARD_SCALE := 1.10
+	const SELECTED_MUL := 1.20
 	const CARD_W := 130.0 * CARD_SCALE
 	const MAX_STEP := 74.0
 	var container_w := hand_container.size.x if hand_container.size.x > 0.0 else 592.0
 	var step := MAX_STEP
 	if count > 1:
 		step = minf(MAX_STEP, maxf(24.0, (container_w - CARD_W) / float(count - 1)))
-	var selected_idx := -1
+	var selected_idx := cards.find(selected_card_view)
 	for i in range(count):
 		var card := cards[i]
-		card.pivot_offset = Vector2.ZERO
-		card.scale = Vector2(CARD_SCALE, CARD_SCALE)
-		card.position = Vector2(float(i) * step, 1.0)
-		card.z_index = i
-		if card == selected_card_view:
-			selected_idx = i
-	if selected_idx >= 0:
-		var sel := cards[selected_idx]
-		sel.position.y = -14.0
-		sel.z_index = count + 4
+		# Bottom-center pivot matches Unity Card_1 so selecting scales cleanly up/outward from tray lip
+		card.pivot_offset = Vector2(65.0, 184.0)
+		card.position = Vector2(float(i) * step + 6.5, 19.0)
+		if selected_idx >= 0:
+			card.z_index = 20 - absi(i - selected_idx)
+		else:
+			card.z_index = i
+		card.modulate = Color.WHITE
+		var is_sel := (i == selected_idx)
+		var target_scale := Vector2.ONE * (CARD_SCALE * (SELECTED_MUL if is_sel else 1.0))
+		_animate_hand_card_scale(card, target_scale, is_sel, animate)
 
 
 func _consume_selected_hand_card() -> void:
@@ -662,6 +734,12 @@ func _play_card_pick_sfx() -> void:
 
 func _play_card_drag_sfx() -> void:
 	var s := _load_sfx(SFX_CARD_DRAG_PATH)
+	if Audio and s:
+		Audio.play_sfx(s, -4.0)
+
+
+func _play_card_zoom_sfx() -> void:
+	var s := _load_sfx(SFX_CARD_ZOOM_PATH)
 	if Audio and s:
 		Audio.play_sfx(s, -4.0)
 
@@ -712,9 +790,10 @@ func _on_hand_card_pressed(card_view: CardView) -> void:
 	_drag_start_pos = get_local_mouse_position()
 	_is_dragging_card = false
 	_drag_hover_state = [false, false, -2]
-	_pick_sfx_played_on_press = (card_view != selected_card_view)
+	_press_started_selected = (card_view == selected_card_view)
+	_pick_sfx_played_on_press = not _press_started_selected
 	if _pick_sfx_played_on_press:
-		_play_card_pick_sfx()
+		_select_card(card_view, true)
 
 
 func _input(event: InputEvent) -> void:
@@ -732,23 +811,32 @@ func _input(event: InputEvent) -> void:
 			var mpos := get_local_mouse_position()
 			var card_view := _dragging_card_view
 			var was_dragging := _is_dragging_card
-			var played_pick_on_press := _pick_sfx_played_on_press
+			var press_started_selected := _press_started_selected
 			_cleanup_drag_visuals()
 			if was_dragging:
 				get_viewport().set_input_as_handled()
 				_finish_card_drag(card_view, mpos)
-			else:
-				_on_hand_card_clicked(card_view, not played_pick_on_press)
+			elif press_started_selected and selected_card_view == card_view:
+				_open_hand_card_zoom(card_view)
 		return
 
-	if selected_card_view != null and is_instance_valid(selected_card_view) and event is InputEventMouseMotion:
-		if is_action_allowed() and not _in_battle_phase_hud and not _is_summon_cinematic_active:
-			var mpos := get_local_mouse_position()
-			var over_board := _is_drag_above_tray(mpos)
-			var pick := {"valid": false}
-			if over_board and arena_3d and board_click_surface:
-				pick = arena_3d.pick_board_lane_for_drag(mpos - board_click_surface.position, board_click_surface.size)
-			_update_drag_lane_highlights(over_board, pick, selected_card_view.card_data, false)
+	if selected_card_view != null and is_instance_valid(selected_card_view):
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+			if battle_modals and battle_modals.is_hand_zoom_open():
+				return
+			_deselect_card()
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseMotion:
+			if battle_modals and battle_modals.is_hand_zoom_open():
+				return
+			if is_action_allowed() and not _in_battle_phase_hud and not _is_summon_cinematic_active:
+				var mpos := get_local_mouse_position()
+				var over_board := _is_drag_above_tray(mpos)
+				var pick := {"valid": false}
+				if over_board and arena_3d and board_click_surface:
+					pick = arena_3d.pick_board_lane_for_drag(mpos - board_click_surface.position, board_click_surface.size)
+				_update_drag_lane_highlights(over_board, pick, selected_card_view.card_data, false)
 
 
 func _begin_card_drag() -> void:
@@ -869,6 +957,7 @@ func _cleanup_drag_visuals() -> void:
 	_dragging_card_view = null
 	_is_dragging_card = false
 	_pick_sfx_played_on_press = false
+	_press_started_selected = false
 	_drag_hover_state = [false, false, -2]
 	if _drag_ghost_2d and is_instance_valid(_drag_ghost_2d):
 		_drag_ghost_2d.queue_free()
@@ -915,25 +1004,41 @@ func _finish_card_drag(card_view: CardView, mpos: Vector2) -> void:
 		_deselect_card()
 
 
+func _open_hand_card_zoom(card_view: CardView) -> void:
+	if card_view == null or not is_instance_valid(card_view) or card_view.card_data.is_empty():
+		return
+	if battle_modals == null or not battle_modals.has_method("open_hand_card_zoom"):
+		return
+	if battle_modals.is_any_modal_open() or battle_modals.is_inspection_open():
+		return
+	_play_card_zoom_sfx()
+	battle_modals.open_hand_card_zoom(card_view.card_data, card_view)
+
+
 func _on_hand_card_clicked(card_view: CardView, play_select_sound: bool = true) -> void:
 	if not is_action_allowed():
 		return
 	if selected_card_view == card_view:
-		# If clicking an already selected non-targeted spell, cast it!
-		if card_view.card_data.get("type") == "SPELL" and spell_resolver and not spell_resolver.is_targeted(card_view.card_data):
-			_cast_selected_spell_on_lane(null)
-		else:
-			_deselect_card()
+		_open_hand_card_zoom(card_view)
 	else:
 		_select_card(card_view, play_select_sound)
 
 func _select_card(card_view: CardView, play_sound: bool = true) -> void:
-	_deselect_card()
+	if card_view == null or not is_instance_valid(card_view):
+		return
+	if selected_card_view == card_view:
+		_layout_hand_cards(true)
+		return
+	selected_card_view = card_view
+	_layout_hand_cards(true)
 	if play_sound:
 		_play_card_pick_sfx()
-	selected_card_view = card_view
-	selected_card_view.modulate = Color(1.16, 1.16, 0.90, 1.0)
-	_layout_hand_cards()
+	for lane in player_lanes:
+		lane.set_highlight(false)
+	for lane in opponent_lanes:
+		lane.set_highlight(false)
+	if arena_3d:
+		arena_3d.clear_all_highlights()
 	var card_data = selected_card_view.card_data
 	var card_name = card_data.get("name", "Card")
 	var cost = card_data.get("cost", 0)
@@ -943,7 +1048,7 @@ func _select_card(card_view: CardView, play_sound: bool = true) -> void:
 		if spell_resolver and spell_resolver.is_targeted(card_data):
 			log_message("Selected %s (Spell, Cost: %d MP). Drag or click a valid lane to cast." % [card_name, cost])
 		else:
-			log_message("Selected %s (Spell, Cost: %d MP). Drag onto board or click again to cast." % [card_name, cost])
+			log_message("Selected %s (Spell, Cost: %d MP). Drag onto board or click a lane to cast." % [card_name, cost])
 	elif card_type == "BUILDING":
 		log_message("Selected %s (Building, Cost: %d MP). Drag or click a valid lane to build." % [card_name, cost])
 	else:
@@ -953,7 +1058,7 @@ func _clear_selected_card_only() -> void:
 	if selected_card_view:
 		selected_card_view.modulate = Color.WHITE
 		selected_card_view = null
-	_layout_hand_cards()
+	_layout_hand_cards(true)
 	for lane in player_lanes:
 		lane.set_highlight(false)
 	for lane in opponent_lanes:
@@ -2076,7 +2181,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_on_player_leader_power_activated(GameManager.player_hero_name)
 			get_viewport().set_input_as_handled()
 	elif routed.action == "cancel":
-		if selected_card_view != null:
+		if battle_modals and battle_modals.is_hand_zoom_open():
+			battle_modals.close_hand_card_zoom(true)
+			get_viewport().set_input_as_handled()
+		elif selected_card_view != null:
 			_deselect_card()
 			gamepad_navigator.focus_zone(GamepadNavigator.FocusZone.HAND, 0)
 			get_viewport().set_input_as_handled()
