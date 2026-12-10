@@ -530,10 +530,10 @@ func play_battle_banner(is_attack: bool) -> void:
 
 
 func _style_current_quest_modal() -> void:
-	## Matches Unity BattleScene M_10_QuestInfo: QuestCondition_Box, GoldPlaque header, EmptyCardSlot status pill, 3 stars.
+	## Matches Unity BattleScene M_10_QuestInfo: QuestCondition_Box (556x276), GoldPlaque header (554x74), EmptyCardSlot status pill, 3 stars.
 	if quest_frame == null:
 		return
-	var fsize := Vector2(620.0, 324.0)
+	var fsize := Vector2(556.0, 276.0)
 	quest_frame.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	quest_frame.pivot_offset = fsize * 0.5
 
@@ -550,15 +550,6 @@ func _style_current_quest_modal() -> void:
 	quest_frame.add_child(box_np)
 	quest_frame.move_child(box_np, 0)
 
-	var top_band := ColorRect.new()
-	top_band.color = Color(0.0, 0.0, 0.0, 0.08)
-	top_band.position = Vector2(10.0, 8.0)
-	top_band.size = Vector2(fsize.x - 20.0, 58.0)
-	top_band.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_band.show_behind_parent = true
-	quest_frame.add_child(top_band)
-	quest_frame.move_child(top_band, 1)
-
 	if quest_plaque:
 		quest_plaque.texture = null
 		var plaque_np := NinePatchRect.new()
@@ -567,8 +558,8 @@ func _style_current_quest_modal() -> void:
 		plaque_np.patch_margin_top = 24
 		plaque_np.patch_margin_right = 75
 		plaque_np.patch_margin_bottom = 24
-		plaque_np.size = Vector2(596.0, 92.0) / 0.601
-		plaque_np.scale = Vector2(0.601, 0.601)
+		plaque_np.size = Vector2(554.0, 74.0) / 0.54
+		plaque_np.scale = Vector2(0.54, 0.54)
 		plaque_np.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		plaque_np.show_behind_parent = true
 		quest_plaque.add_child(plaque_np)
@@ -588,7 +579,7 @@ func _style_current_quest_modal() -> void:
 			c.queue_free()
 		for i in range(3):
 			var st := TextureRect.new()
-			st.custom_minimum_size = Vector2(54, 54)
+			st.custom_minimum_size = Vector2(52, 50)
 			st.texture = TEX_QUEST_STAR_EMPTY
 			st.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 			st.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
