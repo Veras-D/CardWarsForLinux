@@ -10,6 +10,8 @@ class_name BattleModals
 
 signal quit_battle_confirmed
 signal force_battle_confirmed
+signal replace_confirmed
+signal replace_cancelled
 signal modal_closed
 signal ability_confirmed
 signal ability_cancelled
@@ -86,6 +88,12 @@ const TEX_TEXTBOX_BLUE: Texture2D = preload("res://assets/textures/battle/hud/Te
 @onready var magic_warn_modal: Control = $UnusedMagicModal
 @onready var magic_yes_btn: Button = $UnusedMagicModal/Frame/Buttons/YesBtn
 @onready var magic_no_btn: Button = $UnusedMagicModal/Frame/Buttons/NoBtn
+
+@onready var replace_modal: Control = $ReplaceModal
+@onready var replace_from_lbl: Label = $ReplaceModal/Frame/FromLabel
+@onready var replace_to_lbl: Label = $ReplaceModal/Frame/ToLabel
+@onready var replace_no_btn: Button = $ReplaceModal/Frame/Buttons/NoBtn
+@onready var replace_yes_btn: Button = $ReplaceModal/Frame/Buttons/YesBtn
 
 var _your_turn_anim: AnimationPlayer = null
 var _opp_turn_anim: AnimationPlayer = null
@@ -174,6 +182,8 @@ func _ready() -> void:
 	_discard_select_cb = Callable()
 	leave_modal.visible = false
 	magic_warn_modal.visible = false
+	if replace_modal:
+		replace_modal.visible = false
 
 	quest_close_btn.pressed.connect(func():
 		_close_current_quest()
@@ -213,6 +223,24 @@ func _ready() -> void:
 			force_battle_confirmed.emit()
 		)
 	)
+	if replace_no_btn:
+		replace_no_btn.pressed.connect(func():
+			if _slide_animating:
+				return
+			_play_ui_sfx(SFX_CANCEL)
+			_close_slide_modal(replace_modal, func():
+				replace_cancelled.emit()
+			)
+		)
+	if replace_yes_btn:
+		replace_yes_btn.pressed.connect(func():
+			if _slide_animating:
+				return
+			_play_ui_sfx(SFX_UI_SELECT)
+			_close_slide_modal(replace_modal, func():
+				replace_confirmed.emit()
+			)
+		)
 	_style_confirm_modals()
 	_style_current_quest_modal()
 	_style_discard_modal()
@@ -220,11 +248,11 @@ func _ready() -> void:
 
 
 func is_any_modal_open() -> bool:
-	return quest_modal.visible or discard_modal.visible or leave_modal.visible or magic_warn_modal.visible or (_ability_confirm_bar != null and _ability_confirm_bar.visible) or (_ability_banner != null and _ability_banner.visible)
+	return quest_modal.visible or discard_modal.visible or leave_modal.visible or magic_warn_modal.visible or (replace_modal != null and replace_modal.visible) or (_ability_confirm_bar != null and _ability_confirm_bar.visible) or (_ability_banner != null and _ability_banner.visible)
 
 
 func is_fullscreen_modal_open() -> bool:
-	return quest_modal.visible or discard_modal.visible or leave_modal.visible or magic_warn_modal.visible
+	return quest_modal.visible or discard_modal.visible or leave_modal.visible or magic_warn_modal.visible or (replace_modal != null and replace_modal.visible)
 
 
 func is_inspection_open() -> bool:
@@ -240,6 +268,8 @@ func _stop_slide_tween() -> void:
 	leave_modal.position = Vector2.ZERO
 	magic_warn_modal.position = Vector2.ZERO
 	discard_modal.position = Vector2.ZERO
+	if replace_modal:
+		replace_modal.position = Vector2.ZERO
 
 
 func _stop_quest_tween() -> void:
@@ -261,6 +291,8 @@ func close_all_modals() -> void:
 	_discard_select_cb = Callable()
 	leave_modal.visible = false
 	magic_warn_modal.visible = false
+	if replace_modal:
+		replace_modal.visible = false
 	dismiss_inspection(false)
 	modal_closed.emit()
 
@@ -885,6 +917,8 @@ func _style_confirm_modals() -> void:
 	if leave_stay_btn:
 		leave_stay_btn.add_theme_constant_override("line_spacing", -5)
 	_apply_riveted_modal_skin(magic_warn_modal, Vector2(500.0, 290.0), ["Body"], magic_yes_btn, magic_no_btn, Vector2(172, 90))
+	if replace_modal:
+		_apply_riveted_modal_skin(replace_modal, Vector2(480.0, 420.0), ["ReplaceLabel", "FromLabel", "WithLabel", "ToLabel"], replace_yes_btn, replace_no_btn, Vector2(176, 94))
 
 
 func _get_modal_offscreen_y() -> float:
@@ -936,6 +970,17 @@ func open_leave_battle() -> void:
 
 func open_unused_magic_warning() -> void:
 	_open_slide_modal(magic_warn_modal)
+
+
+func open_replace_confirm(from_name: String, to_name: String) -> void:
+	if replace_modal == null:
+		return
+	if replace_from_lbl:
+		replace_from_lbl.text = from_name
+	if replace_to_lbl:
+		replace_to_lbl.text = to_name
+	_play_ui_sfx(SFX_UI_SELECT)
+	_open_slide_modal(replace_modal)
 
 
 func show_card_info(card_data: Dictionary, current_atk: int = -1, current_def: int = -1, _max_def: int = -1, _is_flooped: bool = false, allow_dismiss: bool = true) -> void:

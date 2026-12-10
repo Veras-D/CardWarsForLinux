@@ -115,8 +115,8 @@ func update_landscape(new_landscape: String) -> void:
 	else:
 		terrain_texture.visible = false
 
-func can_accept_creature(card: Dictionary) -> Dictionary:
-	if has_creature:
+func can_accept_creature(card: Dictionary, allow_replace: bool = false) -> Dictionary:
+	if has_creature and not allow_replace:
 		return {
 			"allowed": false,
 			"reason": "Lane %d already has a creature deployed!" % (lane_index + 1)
@@ -197,8 +197,8 @@ func place_creature(card: Dictionary) -> void:
 
 	flash_valid()
 
-func can_accept_building(building: Dictionary) -> Dictionary:
-	if has_building:
+func can_accept_building(building: Dictionary, allow_replace: bool = false) -> Dictionary:
+	if has_building and not allow_replace:
 		return {
 			"allowed": false,
 			"reason": "Lane already has a building (%s)!" % building_data.get("name", "Building")
@@ -250,7 +250,7 @@ func place_building(building: Dictionary) -> void:
 	flash_valid()
 	building_placed.emit(self, building_data)
 
-func clear_building() -> Dictionary:
+func clear_building_for_replace() -> Dictionary:
 	if not has_building:
 		return {}
 	var removed = building_data.duplicate(true)
@@ -264,7 +264,13 @@ func clear_building() -> Dictionary:
 	building_aura_atk = 0
 	building_aura_def = 0
 	_update_building_display()
-	building_destroyed.emit(self, removed)
+	return removed
+
+
+func clear_building() -> Dictionary:
+	var removed := clear_building_for_replace()
+	if not removed.is_empty():
+		building_destroyed.emit(self, removed)
 	return removed
 
 func clear_all() -> void:

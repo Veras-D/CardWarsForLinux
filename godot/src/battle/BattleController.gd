@@ -173,6 +173,9 @@ var _drag_start_pos: Vector2 = Vector2.ZERO
 var _drag_ghost_2d: CardView = null
 var _drag_hover_state: Array = [false, false, -2] # [over_board, is_player, lane_idx]
 var _pick_sfx_played_on_press: bool = false
+var _pending_replace_card_view: CardView = null
+var _pending_replace_lane: LaneSlot = null
+var _pending_replace_card_data: Dictionary = {}
 var _sfx_cache: Dictionary = {}
 
 var player_lanes: Array[LaneSlot] = []
@@ -252,6 +255,8 @@ func _ready() -> void:
 	if battle_modals:
 		battle_modals.quit_battle_confirmed.connect(_on_menu_button_pressed)
 		battle_modals.force_battle_confirmed.connect(execute_battle_phase)
+		battle_modals.replace_confirmed.connect(_on_replace_confirmed)
+		battle_modals.replace_cancelled.connect(_on_replace_cancelled)
 		battle_modals.ability_confirmed.connect(_on_ability_confirmed)
 		battle_modals.ability_cancelled.connect(_on_ability_cancelled)
 		battle_modals.info_dismissed.connect(_on_info_dismissed)
@@ -445,6 +450,7 @@ func setup_match() -> void:
 	match_total_mp_spent = 0
 	_already_summoned_cards.clear()
 	_is_summon_cinematic_active = false
+	_clear_pending_replace()
 
 	# Initialize Leaders & Cooldowns
 	var p_leader = Database.get_leader(GameManager.player_hero_name)
@@ -838,7 +844,7 @@ func _update_drag_lane_highlights(over_board: bool, pick: Dictionary, card_data:
 	elif lane_idx >= 0 and lane_idx < 4:
 		if is_p:
 			var lane_obj := player_lanes[lane_idx]
-			var check := lane_obj.can_accept_building(card_data) if card_type == "BUILDING" else lane_obj.can_accept_creature(card_data)
+			var check := lane_obj.can_accept_building(card_data, true) if card_type == "BUILDING" else lane_obj.can_accept_creature(card_data, true)
 			var ok := (player_mp >= cost) and bool(check.get("allowed", false))
 			var hcol := _get_card_highlight_color(card_data, lane_obj) if ok else invalid_col
 			lane_obj.set_highlight(true, ok)
@@ -956,110 +962,132 @@ func _deselect_card() -> void:
 	_cleanup_drag_visuals()
 	_clear_selected_card_only()
 
+func _clear_pending_replace() -> void:
+	_pending_replace_card_view = null
+	_pending_replace_lane = null
+	_pending_replace_card_data = {}
+
+
+func _on_replace_cancelled() -> void:
+	_clear_pending_replace()
+
+
+func _on_replace_confirmed() -> void:
+	var card_view := _pending_replace_card_view
+	var lane := _pending_replace_lane
+	var card_data := _pending_replace_card_data.duplicate(true)
+	_clear_pending_replace()
+	if not is_action_allowed() or lane == null or not is_instance_valid(lane):
+		return
+	if card_view == null or not is_instance_valid(card_view) or card_view.get_parent() != hand_container:
+		return
+	var cost := int(card_data.get("cost", 1))
+	if player_mp < cost:
+		lane.flash_invalid()
+		_play_wrong_lane_sfx()
+		log_message("❌ Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, player_mp])
+		return
+	var card_type := str(card_data.get("type", "CREATURE"))
+	var check := lane.can_accept_building(card_data, true) if card_type == "BUILDING" else lane.can_accept_creature(card_data, true)
+	if not check.allowed:
+		lane.flash_invalid()
+		_play_wrong_lane_sfx()
+		return
+	selected_card_view = card_view
+	await _execute_summon_card_on_lane(lane, card_data, card_type)
+
+
 func _on_lane_clicked(lane: LaneSlot) -> bool:
 	if not is_action_allowed() or selected_card_view == null:
 		return false
 
-	var card_data = selected_card_view.card_data
-	var card_type = card_data.get("type", "CREATURE")
+	var card_data: Dictionary = selected_card_view.card_data
+	var card_type := str(card_data.get("type", "CREATURE"))
 
 	if card_type == "SPELL":
 		return _cast_selected_spell_on_lane(lane)
-
-	if card_type == "BUILDING":
-		if not lane.is_player:
-			_play_wrong_lane_sfx()
-			return false
-		var cost = card_data.get("cost", 1)
-		if player_mp < cost:
-			lane.flash_invalid()
-			_play_wrong_lane_sfx()
-			log_message("❌ Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, player_mp])
-			return false
-		var check = lane.can_accept_building(card_data)
-		if not check.allowed:
-			lane.flash_invalid()
-			_play_wrong_lane_sfx()
-			log_message("❌ Cannot build: " + check.reason)
-			return false
-
-		# Construct building
-		player_mp -= cost
-		match_card_types_played.append("BUILDING")
-		match_total_mp_spent += cost
-		var b_fac = str(card_data.get("faction", "")).strip_edges()
-		if b_fac != "":
-			match_factions_played.append(b_fac)
-		var is_last_card := hand_container != null and hand_container.get_child_count() <= 1
-		var is_rare_card := int(card_data.get("rarity", 1)) >= 5
-		lane.place_building(card_data)
-		if arena_3d:
-			arena_3d.play_hero_card_action(true, is_rare_card, is_last_card)
-			arena_3d.spawn_lane_building(true, lane.lane_index, card_data, true)
-		if GameManager and GameManager.is_network_match and GameManager.network_protocol:
-			GameManager.network_protocol.send_play_card(str(card_data.get("id", "")), lane.lane_index, false)
-		log_message("🏰 Constructed %s on Lane %d (%s)!" % [card_data.get("name", "Building"), lane.lane_index + 1, lane.landscape])
-
-		if player_face_rig:
-			player_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
-		if vo_manager:
-			vo_manager.play_event(GameManager.player_hero_name, VOManager.VOEvent.PLAY_BUILDING, true)
-
-		_play_card_place_sfx()
-
-		_consume_selected_hand_card()
-		_update_ui()
-		await _run_summon_presentation(true, lane.lane_index, card_data, true, lane.has_creature)
-		return true
 
 	if not lane.is_player:
 		_play_wrong_lane_sfx()
 		return false
 
-	var cost = card_data.get("cost", 1)
+	var cost := int(card_data.get("cost", 1))
 	if player_mp < cost:
 		lane.flash_invalid()
 		_play_wrong_lane_sfx()
 		log_message("❌ Not enough Magic Points! (Need %d MP, have %d MP)" % [cost, player_mp])
 		return false
 
-	var check = lane.can_accept_creature(card_data)
+	var is_building := (card_type == "BUILDING")
+	var check := lane.can_accept_building(card_data, true) if is_building else lane.can_accept_creature(card_data, true)
 	if not check.allowed:
 		lane.flash_invalid()
 		_play_wrong_lane_sfx()
-		log_message("❌ Cannot summon: " + check.reason)
+		log_message(("❌ Cannot build: " if is_building else "❌ Cannot summon: ") + str(check.reason))
 		return false
 
-	# Summon creature onto valid lane
+	var needs_replace := (is_building and lane.has_building) or (not is_building and lane.has_creature)
+	if needs_replace and battle_modals != null and battle_modals.has_method("open_replace_confirm"):
+		var old_data: Dictionary = lane.building_data if is_building else lane.creature_data
+		var old_name := str(old_data.get("name", "Building" if is_building else "Creature"))
+		var new_name := str(card_data.get("name", "Building" if is_building else "Creature"))
+		_pending_replace_card_view = selected_card_view
+		_pending_replace_lane = lane
+		_pending_replace_card_data = card_data.duplicate(true)
+		_deselect_card()
+		battle_modals.open_replace_confirm(old_name, new_name)
+		return false
+
+	return await _execute_summon_card_on_lane(lane, card_data, card_type)
+
+
+func _execute_summon_card_on_lane(lane: LaneSlot, card_data: Dictionary, card_type: String) -> bool:
+	var cost := int(card_data.get("cost", 1))
+	var is_building := (card_type == "BUILDING")
+	var is_replace := (is_building and lane.has_building) or (not is_building and lane.has_creature)
+	if is_replace:
+		var old_data := lane.clear_building_for_replace() if is_building else lane.creature_data.duplicate(true)
+		if not is_building:
+			lane.clear_slot()
+		add_card_to_discard(true, str(old_data.get("id", "")))
+
 	player_mp -= cost
-	match_card_types_played.append("CREATURE")
+	match_card_types_played.append("BUILDING" if is_building else "CREATURE")
 	match_total_mp_spent += cost
-	var c_fac = str(card_data.get("faction", "")).strip_edges()
-	if c_fac != "":
-		match_factions_played.append(c_fac)
+	var fac = str(card_data.get("faction", "")).strip_edges()
+	if fac != "":
+		match_factions_played.append(fac)
 	var is_last_card := hand_container != null and hand_container.get_child_count() <= 1
 	var is_rare_card := int(card_data.get("rarity", 1)) >= 5
-	lane.place_creature(card_data)
-	if arena_3d:
-		arena_3d.play_hero_card_action(true, is_rare_card, is_last_card)
-		arena_3d.spawn_lane_creature(true, lane.lane_index, card_data, true)
+
+	if is_building:
+		lane.place_building(card_data)
+		if arena_3d:
+			arena_3d.play_hero_card_action(true, is_rare_card, is_last_card)
+			arena_3d.spawn_lane_building(true, lane.lane_index, card_data, true)
+		log_message("🏰 Constructed %s on Lane %d (%s)!" % [card_data.get("name", "Building"), lane.lane_index + 1, lane.landscape])
+	else:
+		lane.place_creature(card_data)
+		if arena_3d:
+			arena_3d.play_hero_card_action(true, is_rare_card, is_last_card)
+			arena_3d.spawn_lane_creature(true, lane.lane_index, card_data, true)
+		log_message("✨ Summoned %s onto Lane %d (%s)!" % [card_data.get("name", "Creature"), lane.lane_index + 1, lane.landscape])
+
 	if GameManager and GameManager.is_network_match and GameManager.network_protocol:
 		GameManager.network_protocol.send_play_card(str(card_data.get("id", "")), lane.lane_index, false)
-	log_message("✨ Summoned %s onto Lane %d (%s)!" % [card_data.get("name", "Creature"), lane.lane_index + 1, lane.landscape])
 
 	if player_face_rig:
 		player_face_rig.play_emote(CharacterFaceRig.EmoteState.PLAY_CARD)
 	if vo_manager:
-		vo_manager.play_event(GameManager.player_hero_name, VOManager.VOEvent.PLAY_CREATURE, true)
+		vo_manager.play_event(GameManager.player_hero_name, VOManager.VOEvent.PLAY_BUILDING if is_building else VOManager.VOEvent.PLAY_CREATURE, true)
 	_play_card_place_sfx()
 
-	if ability_system:
+	if not is_building and ability_system:
 		ability_system.dispatch_trigger(AbilitySystem.Trigger.ON_SUMMON, lane)
 
-	# Remove from hand and reset selection
 	_consume_selected_hand_card()
 	_update_ui()
-	await _run_summon_presentation(true, lane.lane_index, card_data, false, lane.has_building)
+	await _run_summon_presentation(true, lane.lane_index, card_data, is_building, lane.has_creature if is_building else lane.has_building)
 	return true
 
 
@@ -1594,6 +1622,7 @@ func execute_battle_phase() -> void:
 	_pending_confirm_mode = ""
 	_pending_confirm_lane = null
 	_pending_confirm_leader = ""
+	_clear_pending_replace()
 	if battle_modals and battle_modals.is_inspection_open():
 		battle_modals.dismiss_inspection(false)
 		if arena_3d and not _is_summon_cinematic_active:
@@ -1955,6 +1984,7 @@ func execute_opponent_turn() -> void:
 	_pending_confirm_mode = ""
 	_pending_confirm_lane = null
 	_pending_confirm_leader = ""
+	_clear_pending_replace()
 	if battle_modals and battle_modals.is_inspection_open():
 		battle_modals.dismiss_inspection(false)
 		if arena_3d and not _is_summon_cinematic_active:
@@ -3310,6 +3340,7 @@ func _on_ability_confirmed() -> void:
 	_pending_confirm_mode = ""
 	_pending_confirm_lane = null
 	_pending_confirm_leader = ""
+	_clear_pending_replace()
 	if mode == "floop" and lane != null:
 		_execute_floop_confirmed(lane)
 	elif mode == "leader" and l_id != "":
@@ -3322,6 +3353,7 @@ func _on_ability_cancelled() -> void:
 	_pending_confirm_mode = ""
 	_pending_confirm_lane = null
 	_pending_confirm_leader = ""
+	_clear_pending_replace()
 	_restore_hud_after_inspect()
 	_sync_floop_buttons_visual_state()
 
